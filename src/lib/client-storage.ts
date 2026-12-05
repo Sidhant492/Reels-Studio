@@ -33,10 +33,34 @@ export const DEFAULT_PREFERENCES: UserPreferences = {
 const PREFERENCES_KEY = 'reelstudio.preferences.v1';
 const PROJECTS_KEY = 'reelstudio.projects.v1';
 
+function scopedKey(key: string) {
+  if (typeof document === 'undefined') return key;
+  const userId = document.querySelector<HTMLElement>('.app-shell')?.dataset.userId;
+  return userId ? `${key}:${userId}` : key;
+}
+
+function readScopedValue(key: string) {
+  const currentKey = scopedKey(key);
+  const current = window.localStorage.getItem(currentKey);
+  if (current !== null || currentKey === key) return current;
+
+  const legacy = window.localStorage.getItem(key);
+  if (legacy !== null) {
+    window.localStorage.setItem(currentKey, legacy);
+    window.localStorage.removeItem(key);
+  }
+  return legacy;
+}
+
+function normalizeMediaUrl(url: string, id: string, kind: 'audio' | 'video') {
+  if (url.startsWith('/generated/')) return `/api/media/${encodeURIComponent(id)}?kind=${kind}`;
+  return url;
+}
+
 export function readPreferences(): UserPreferences {
   if (typeof window === 'undefined') return DEFAULT_PREFERENCES;
   try {
-    const saved = JSON.parse(window.localStorage.getItem(PREFERENCES_KEY) || '{}') as Partial<UserPreferences>;
+    const saved = JSON.parse(readScopedValue(PREFERENCES_KEY) || '{}') as Partial<UserPreferences>;
     return { ...DEFAULT_PREFERENCES, ...saved };
   } catch {
     return DEFAULT_PREFERENCES;
@@ -45,7 +69,7 @@ export function readPreferences(): UserPreferences {
 
 export function savePreferences(preferences: UserPreferences): boolean {
   try {
-    window.localStorage.setItem(PREFERENCES_KEY, JSON.stringify(preferences));
+    window.localStorage.setItem(scopedKey(PREFERENCES_KEY), JSON.stringify(preferences));
     return true;
   } catch {
     return false;
@@ -55,8 +79,17 @@ export function savePreferences(preferences: UserPreferences): boolean {
 export function readProjects(): SavedProject[] {
   if (typeof window === 'undefined') return [];
   try {
-    const saved = JSON.parse(window.localStorage.getItem(PROJECTS_KEY) || '[]') as SavedProject[];
-    return Array.isArray(saved) ? saved.filter((project) => project && typeof project.id === 'string' && typeof project.videoUrl === 'string') : [];
+    const saved = JSON.parse(readScopedValue(PROJECTS_KEY) || '[]') as SavedProject[];
+    if (!Array.isArray(saved)) return [];
+    const projects = saved
+      .filter((project) => project && typeof project.id === 'string' && typeof project.videoUrl === 'string')
+      .map((project) => ({
+        ...project,
+        videoUrl: normalizeMediaUrl(project.videoUrl, project.id, 'video'),
+        audioUrl: typeof project.audioUrl === 'string' ? normalizeMediaUrl(project.audioUrl, project.id, 'audio') : '',
+      }));
+    window.localStorage.setItem(scopedKey(PROJECTS_KEY), JSON.stringify(projects));
+    return projects;
   } catch {
     return [];
   }
@@ -65,7 +98,7 @@ export function readProjects(): SavedProject[] {
 export function saveProject(project: SavedProject): boolean {
   try {
     const existing = readProjects().filter((item) => item.id !== project.id);
-    window.localStorage.setItem(PROJECTS_KEY, JSON.stringify([project, ...existing]));
+    window.localStorage.setItem(scopedKey(PROJECTS_KEY), JSON.stringify([project, ...existing]));
     return true;
   } catch {
     return false;

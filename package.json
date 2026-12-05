@@ -10,8 +10,11 @@
     "remotion:studio": "remotion studio src/remotion/index.ts"
   },
   "dependencies": {
+    "@better-auth/mongo-adapter": "^1.7.29",
     "@remotion/bundler": "4.0.548",
     "@remotion/renderer": "4.0.548",
+    "better-auth": "^1.7.29",
+    "mongodb": "^6.22.0",
     "next": "15.5.29",
     "react": "19.2.0",
     "react-dom": "19.2.0",
