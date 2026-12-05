@@ -27,7 +27,7 @@ export default function ProjectsPage() {
       </section>
 
       <div className="page-toolbar">
-        <div className="count-label"><strong>{projects.length}</strong> {projects.length === 1 ? 'Reel' : 'Reels'} <span>Saved in this browser</span></div>
+        <div className="count-label"><strong>{projects.length}</strong> {projects.length === 1 ? 'Reel' : 'Reels'} <span>Saved in this browser for your account</span></div>
         <label className="search-box">
           <span className="sr-only">Search projects</span>
           <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.2" /><path d="m15.5 15.5 4.2 4.2" /></svg>
@@ -63,7 +63,7 @@ export default function ProjectsPage() {
         </section>
       )}
 
-      <p className="storage-note"><span aria-hidden="true">i</span> Project details are stored in this browser. Video and audio files stay in this local prototype’s generated folder.</p>
+      <p className="storage-note"><span aria-hidden="true">i</span> Project details are stored in this browser for your account. Video and audio files are streamed through workspace-protected routes.</p>
     </>
   );
 }

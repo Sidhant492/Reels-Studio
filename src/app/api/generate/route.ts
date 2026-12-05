@@ -1,11 +1,22 @@
 import { NextResponse } from 'next/server';
 import { generateReel } from '@/lib/pipeline';
 import { resolveVoiceId } from '@/lib/elevenlabs';
+import { getWorkspaceAccess, hasTrustedRequestOrigin, workspaceAccessError } from '@/lib/workspace';
 
 export const runtime = 'nodejs';
 export const maxDuration = 300;
 
 export async function POST(request: Request) {
+  if (!hasTrustedRequestOrigin(request)) {
+    return NextResponse.json({ error: 'UNTRUSTED_ORIGIN', message: 'Request origin was not accepted.' }, { status: 403 });
+  }
+
+  const access = await getWorkspaceAccess(new Headers(request.headers));
+  if (access.status !== 'ok') return workspaceAccessError(access);
+  if (access.context.role === 'reviewer') {
+    return NextResponse.json({ error: 'ROLE_NOT_ALLOWED', message: 'Reviewers cannot generate Reels.' }, { status: 403 });
+  }
+
   try {
     const body = await request.json() as Record<string, unknown>;
     const topic = typeof body.topic === 'string' ? body.topic.trim() : '';

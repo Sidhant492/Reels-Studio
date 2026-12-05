@@ -12,8 +12,8 @@ const existingSolarPreview: SavedProject = {
   script: '',
   scenes: [],
   durationSeconds: 78.8,
-  audioUrl: '/generated/56dc6d42-baab-44f2-a6f7-744bb70619ab.mp3',
-  videoUrl: '/generated/56dc6d42-baab-44f2-a6f7-744bb70619ab.mp4',
+  audioUrl: '/api/media/56dc6d42-baab-44f2-a6f7-744bb70619ab?kind=audio',
+  videoUrl: '/api/media/56dc6d42-baab-44f2-a6f7-744bb70619ab?kind=video',
   createdAt: '',
 };
 
