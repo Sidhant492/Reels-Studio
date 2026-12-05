@@ -3,7 +3,7 @@
 **Status:** Draft v0.1  
 **Date:** 2026-12-05  
 **Database:** MongoDB Atlas  
-**Media store:** Private Cloudflare R2 bucket
+**Media store:** Private local storage in the current prototype; private Cloudflare R2 is the target
 
 ## 1. Design goals
 
@@ -102,7 +102,7 @@ The stable, user-facing record for one requested explainer.
   "language": "en-IN",
   "targetDurationSeconds": { "min": 60, "max": 90 },
   "aspectRatio": "9:16",
-  "status": "draft | generating | needs_review | ready | archived",
+  "status": "draft | generating | needs_review | ready | failed | needs_media | archived",
   "currentRevisionId": "ObjectId | null",
   "currentJobId": "ObjectId | null",
   "createdAt": "Date",
@@ -123,7 +123,7 @@ A revision is an immutable snapshot of the prompt and generated plan. Correction
   "workspaceId": "ObjectId",
   "reelId": "ObjectId",
   "version": 1,
-  "generationJobId": "ObjectId",
+  "generationJobId": "ObjectId | null",
   "promptSnapshot": {
     "topic": "Original or revised topic",
     "audience": "Indian school and early college students",
@@ -183,11 +183,11 @@ One job represents one requested generation attempt and is the source of truth f
   "_id": "ObjectId",
   "workspaceId": "ObjectId",
   "reelId": "ObjectId",
-  "revisionId": "ObjectId",
+  "revisionId": "ObjectId | null",
   "requestedBy": "better-auth-user-id",
   "idempotencyKey": "client-generated stable key",
   "status": "queued | running | succeeded | failed | cancelled",
-  "currentStep": "planning | preflight | synthesizing | aligning | rendering | uploading | null",
+  "currentStep": "planning | preflight | synthesizing | aligning | rendering | recording_media | null",
   "steps": [
     {
       "name": "synthesizing",
@@ -231,11 +231,11 @@ One document describes one file in R2. It may represent narration, a rendered Re
   "_id": "ObjectId",
   "workspaceId": "ObjectId",
   "reelId": "ObjectId",
-  "revisionId": "ObjectId",
-  "generationJobId": "ObjectId",
+  "revisionId": "ObjectId | null",
+  "generationJobId": "ObjectId | null",
   "kind": "audio | video | thumbnail | captions",
   "storage": {
-    "provider": "r2",
+    "provider": "local | r2",
     "bucket": "private media bucket",
     "objectKey": "workspaces/.../reel.mp4"
   },
@@ -309,7 +309,7 @@ Every product query must include workspaceId in addition to the document ID. Do 
 | media_assets | (workspaceId, reelId, revisionId); unique (generationJobId, kind) where only one asset of that kind is expected |
 | outbox_events | Unique eventKey; (status, nextAttemptAt) |
 
-MongoDB Atlas is a replica set, which allows transactions for atomic creation of the Reel, revision, job, and outbox event. Keep transactions short and do not call Gemini, ElevenLabs, Inngest, R2, or Remotion inside a database transaction.
+MongoDB Atlas supports transactions for future atomic outbox/job flows. The current prototype uses compensating cleanup around related writes and does not yet create outbox events. Never call Gemini, ElevenLabs, Inngest, R2, or Remotion inside a transaction.
 
 ## 6. API persistence and access patterns
 
@@ -317,17 +317,17 @@ The API uses the collections above as follows:
 
 | API operation | Collections and behavior |
 |---|---|
-| Create a Reel draft | Insert a reels document with the authenticated user as createdBy |
-| Start generation | In one short transaction, create a reel_revisions snapshot, generation_jobs record, and outbox_events record |
-| Poll a job | Read generation_jobs by workspaceId and jobId; include preflight metrics after planning completes |
-| Read a Reel | Read reels and its revisions within the caller’s workspace |
+| Create a Reel draft | Insert a workspace-scoped reels document with the authenticated user as createdBy |
+| Start generation | Create a Reel and generation_jobs record before the pipeline; add the immutable prompt/script snapshot after Gemini preflight passes |
+| Poll a job | Read generation_jobs by workspaceId and jobId; include persisted steps, preflight metrics, usage, and failure status |
+| Read a Reel | Read reels, the current reel_revisions snapshot, and media_assets within the caller’s workspace |
 | Review a revision | Update review metadata on the revision and the Reel status |
 | List voices | Read enabled voice_profiles with apiEligibility=verified; do not query ElevenLabs on each request |
-| Get a media link | Read media_assets, check workspace access, and return a short-lived R2 signed URL |
+| Get a media link | Read media_assets, check workspace access, and stream local media (R2 signed URLs are future work) |
 
-A generation request uses a workspace-scoped idempotency key. A repeated request returns the original job and must not start a second ElevenLabs call. The outbox dispatcher sends the Inngest event after the database transaction commits.
+A generation request uses a workspace-scoped idempotency key. A repeated request returns the original job and must not start a second ElevenLabs call. The current prototype does not use an outbox or dispatch Inngest events.
 
-The current prototype uses synchronous /api/generate and /api/voices routes. These are not the target contracts; the versioned API is the implementation target for the authenticated internal workflow.
+The current prototype exposes synchronous /api/generate and /api/voices routes plus MongoDB-backed /api/reels and /api/jobs routes. The versioned API and Inngest worker are future work.
 ## 7. Lifecycle, deletion, and retention
 
 - A new generation creates a new reel_revisions document and generation_jobs document. It does not overwrite a previous revision.
@@ -347,3 +347,14 @@ The current prototype uses synchronous /api/generate and /api/voices routes. The
 
 
 
+
+
+## 9. Implemented persistence slice
+
+The authenticated prototype now uses MongoDB for the shared workspace, Reels, revisions, generation jobs, and media metadata. It creates workspace-scoped indexes for list/detail access, revision versioning, idempotency keys, and media lookup. Authentication data remains managed by Better Auth.
+
+The current generation request still runs synchronously in `POST /api/generate`. It creates the Reel and queued job before calling Gemini, then records the preflight result, revision snapshot, provider usage/request ID, render stage, media records, and final job/Reel status as work completes. `GET /api/jobs/:jobId` returns step progress. A job left running for more than 15 minutes is marked interrupted when queried. Inngest and automatic worker retries are not wired yet.
+
+Each media_assets record includes the workspace, Reel, revision, job, media ID, content type, byte size, SHA-256 checksum, duration, and video dimensions/codec. The current storage provider is `local`; files live under the ignored `.data/generated` directory. Existing browser-saved Reels are imported into the workspace the first time Projects loads. Legacy imports have no synthetic generation job; their revision and available media are marked as imported history.
+
+The media files remain on the app host. A deployed multi-instance or serverless app must move the bytes to R2 before it can serve the same Reels reliably across instances.

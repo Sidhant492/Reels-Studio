@@ -8,13 +8,25 @@ export type ReelScene = {
   visualLabels: string[];
 };
 
+export type ReelPreflight = {
+  status: 'passed';
+  scriptWordCount: number;
+  targetWordRange: { min: number; max: number };
+  estimatedWordsPerMinute: number;
+  estimatedDurationSeconds: number;
+  attempts: number;
+  checkedAt: Date;
+};
+
 export type ReelPlan = {
   title: string;
   script: string;
   scenes: ReelScene[];
+  preflight: ReelPreflight;
 };
 
 export type TimedScene = ReelScene & {
+  sceneId?: string;
   startSeconds: number;
   endSeconds: number;
 };

@@ -2,13 +2,55 @@
 
 import Link from 'next/link';
 import { useEffect, useMemo, useState } from 'react';
-import { readProjects, type SavedProject } from '@/lib/client-storage';
+import { readProjects, removeProjects, type SavedProject } from '@/lib/client-storage';
 
 export default function ProjectsPage() {
   const [projects, setProjects] = useState<SavedProject[]>([]);
   const [query, setQuery] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
 
-  useEffect(() => setProjects(readProjects()), []);
+  useEffect(() => {
+    let cancelled = false;
+
+    async function loadProjects() {
+      setLoading(true);
+      setError('');
+      try {
+        const localProjects = readProjects();
+        if (localProjects.length) {
+          const importResponse = await fetch('/api/reels/import', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ projects: localProjects }),
+          });
+          if (importResponse.ok) removeProjects(localProjects.map((project) => project.id));
+        }
+
+        const response = await fetch('/api/reels', { cache: 'no-store' });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.message || data.error || 'Could not load workspace Reels.');
+        const workspaceProjects = data.reels as SavedProject[];
+        const remainingLocal = readProjects();
+        const workspaceIds = new Set(workspaceProjects.map((project) => project.id));
+        const combined = [
+          ...workspaceProjects,
+          ...remainingLocal.filter((project) => !workspaceIds.has(project.id)),
+        ];
+        if (!cancelled) setProjects(combined);
+      } catch (cause) {
+        if (!cancelled) {
+          setError(cause instanceof Error ? cause.message : 'Could not load workspace Reels.');
+          setProjects(readProjects());
+        }
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    }
+
+    void loadProjects();
+    return () => { cancelled = true; };
+  }, []);
 
   const filteredProjects = useMemo(() => {
     const normalized = query.trim().toLowerCase();
@@ -21,13 +63,15 @@ export default function ProjectsPage() {
         <div>
           <div className="eyebrow">YOUR WORKSPACE</div>
           <h1>Your reels.</h1>
-          <p>Every lesson you create, ready to revisit and share.</p>
+          <p>Every lesson your team creates, ready to revisit and share.</p>
         </div>
         <Link className="primary-link" href="/">Create a Reel <span aria-hidden="true">↑</span></Link>
       </section>
 
+      {error && <div className="error-box" role="alert">{error}</div>}
+
       <div className="page-toolbar">
-        <div className="count-label"><strong>{projects.length}</strong> {projects.length === 1 ? 'Reel' : 'Reels'} <span>Saved in this browser for your account</span></div>
+        <div className="count-label"><strong>{projects.length}</strong> {projects.length === 1 ? 'Reel' : 'Reels'} <span>Saved in this workspace</span></div>
         <label className="search-box">
           <span className="sr-only">Search projects</span>
           <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.2" /><path d="m15.5 15.5 4.2 4.2" /></svg>
@@ -35,20 +79,27 @@ export default function ProjectsPage() {
         </label>
       </div>
 
-      {filteredProjects.length ? (
+      {loading ? (
+        <div className="loading-state">Loading workspace Reels…</div>
+      ) : filteredProjects.length ? (
         <div className="project-grid">
           {filteredProjects.map((project) => (
             <article className="project-card" key={project.id}>
               <div className="project-media">
-                <video src={project.videoUrl} controls playsInline preload="metadata" aria-label={'Preview of ' + project.title} />
+                {project.videoUrl ? (
+                  <video src={project.videoUrl} controls playsInline preload="metadata" aria-label={'Preview of ' + project.title} />
+                ) : (
+                  <div className="project-media-unavailable">{project.status === 'generating' ? 'Generation in progress' : 'Video not available'}</div>
+                )}
               </div>
               <div className="project-card-body">
-                <div className="project-card-topline"><span className="format-chip">REEL · 9:16</span><span>{project.durationSeconds}s</span></div>
+                <div className="project-card-topline"><span className="format-chip">REEL · 9:16</span><span>{project.durationSeconds ? project.durationSeconds + 's' : project.status}</span></div>
                 <h2>{project.title}</h2>
                 <p>{project.topic}</p>
                 <div className="project-card-footer">
-                  <span>{new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium' }).format(new Date(project.createdAt))}</span>
-                  <Link href={'/projects/' + project.id}>Review</Link><a href={project.videoUrl} download>Download <span aria-hidden="true">↓</span></a>
+                  <span>{project.createdAt ? new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium' }).format(new Date(project.createdAt)) : 'Earlier local Reel'}</span>
+                  <Link href={'/projects/' + project.id}>Review</Link>
+                  {project.videoUrl && <a href={project.videoUrl} download>Download <span aria-hidden="true">↓</span></a>}
                 </div>
               </div>
             </article>
@@ -58,14 +109,12 @@ export default function ProjectsPage() {
         <section className="empty-state">
           <div className="empty-state-icon" aria-hidden="true"><svg viewBox="0 0 40 40"><rect x="8" y="5" width="24" height="30" rx="4" /><path d="M14 13h12M14 19h12M14 25h7" /></svg></div>
           <h2>{projects.length ? 'No reels match that search.' : 'Your first lesson is waiting.'}</h2>
-          <p>{projects.length ? 'Try another topic or clear your search.' : 'Generated Reels will appear here so you can replay or download them.'}</p>
-          {projects.length ? <button className="secondary-button" type="button" onClick={() => setQuery('')}>Clear search</button> : <><Link className="primary-link" href="/">Create your first Reel <span aria-hidden="true">↑</span></Link><Link className="text-link sample-project-link" href="/projects/sample">Preview an existing solar Reel</Link></>}
+          <p>{projects.length ? 'Try another topic or clear your search.' : 'Generated Reels will be saved here for your workspace.'}</p>
+          {projects.length ? <button className="secondary-button" type="button" onClick={() => setQuery('')}>Clear search</button> : <Link className="primary-link" href="/">Create your first Reel <span aria-hidden="true">↑</span></Link>}
         </section>
       )}
 
-      <p className="storage-note"><span aria-hidden="true">i</span> Project details are stored in this browser for your account. Video and audio files are streamed through workspace-protected routes.</p>
+      <p className="storage-note"><span aria-hidden="true">i</span> Workspace Reel details, revisions, jobs, and media reports are stored in MongoDB. Media files remain in private local storage until R2 is added.</p>
     </>
   );
 }
-
-

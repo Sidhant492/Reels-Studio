@@ -7,7 +7,7 @@
 
 ## 1. Purpose and scope
 
-This document defines the target JSON API for the internal ReelStudio MVP. It covers authenticated team access, Reel drafts, generation jobs, voice profiles, review, and media delivery. These contracts are proposed; the current prototype still exposes synchronous /api/generate and /api/voices routes.
+This document defines the target versioned JSON API for the internal ReelStudio MVP. The current prototype also implements synchronous /api/generate, workspace-scoped Reel/job reads with media metadata reports, and authenticated local media delivery; see section 11.
 
 The API is designed for the later UI work. Google Stitch can be used to explore the screens after the contracts and data model are reviewed; this document does not prescribe the visual design.
 
@@ -60,7 +60,7 @@ State-changing requests must use the configured CSRF protection for cookie-authe
 | POST /api/v1/reels/:reelId/revisions/:revisionId/review | Approve or request changes | 200 |
 | GET /api/v1/reels/:reelId/assets/:assetId/url | Get an authorized, short-lived media URL | 200 |
 
-Generation and rendering never run inside the request that starts them. The route persists records, dispatches an Inngest event, and returns a job ID promptly.
+That is the target architecture. In the current prototype, POST /api/generate persists job state but runs the pipeline synchronously; Inngest dispatch is future work.
 
 ## 5. Request and response contracts
 
@@ -293,3 +293,21 @@ Scene-level edits, source-search/citation endpoints, Instagram publishing, user-
 
 
 
+
+
+## 11. Implemented persistence endpoints
+
+These endpoints are the current internal prototype surface; the `/api/v1` routes above remain the target design.
+
+| Method and path | Purpose |
+|---|---|
+| POST `/api/generate` | Create a workspace Reel and generation job, run the pipeline, and return the saved Reel |
+| GET `/api/reels` | List the caller’s workspace Reels |
+| GET `/api/reels/:reelId` | Read the Reel’s current revision, media metadata reports, and available media URLs |
+| POST `/api/reels/import` | Import account-scoped browser-saved Reels into MongoDB once |
+| GET `/api/jobs/:jobId` | Read persisted job status, stages, preflight, usage, and sanitized error |
+| GET `/api/media/:mediaId?kind=audio|video` | Stream an authorized workspace media file with byte-range support |
+
+The create page sends an `Idempotency-Key`. Repeating a successful key returns the existing Reel; repeating a key while its job is queued/running returns 409 with the job ID. A failed generation is stored with a failed job and Reel status; users need a new key to request another run.
+
+The current pipeline is synchronous and capped by the route runtime. Job records are persistent and observable, but they are not yet dispatched to Inngest. Media metadata is in MongoDB; media bytes are local to the app host until R2 is connected.

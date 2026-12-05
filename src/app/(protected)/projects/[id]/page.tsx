@@ -26,12 +26,39 @@ export default function ProjectReviewPage() {
   const params = useParams<{ id: string }>();
   const [project, setProject] = useState<SavedProject | null>(null);
   const [loaded, setLoaded] = useState(false);
+  const [error, setError] = useState('');
   const isSample = params.id === 'sample';
 
   useEffect(() => {
-    const saved = readProjects().find((item) => item.id === params.id);
-    setProject(saved || (params.id === 'sample' ? existingSolarPreview : null));
-    setLoaded(true);
+    let cancelled = false;
+
+    async function loadProject() {
+      setLoaded(false);
+      setError('');
+      if (params.id === 'sample') {
+        setProject(existingSolarPreview);
+        setLoaded(true);
+        return;
+      }
+
+      try {
+        const response = await fetch('/api/reels/' + encodeURIComponent(params.id), { cache: 'no-store' });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.message || data.error || 'Reel not found.');
+        if (!cancelled) setProject(data.reel as SavedProject);
+      } catch (cause) {
+        const localProject = readProjects().find((item) => item.id === params.id);
+        if (!cancelled) {
+          setProject(localProject || null);
+          setError(cause instanceof Error ? cause.message : 'Could not load this Reel.');
+        }
+      } finally {
+        if (!cancelled) setLoaded(true);
+      }
+    }
+
+    void loadProject();
+    return () => { cancelled = true; };
   }, [params.id]);
 
   return (
@@ -42,6 +69,7 @@ export default function ProjectReviewPage() {
         <div className="loading-state">Loading your Reel…</div>
       ) : project ? (
         <>
+          {error && !isSample && <div className="legacy-content-note">Showing this browser’s saved copy because the workspace record could not be loaded.</div>}
           <section className="page-intro page-intro-row detail-intro">
             <div>
               <div className="eyebrow">{isSample ? 'DESIGN PREVIEW · EXISTING SOLAR REEL' : 'REEL REVIEW'}</div>
@@ -54,12 +82,12 @@ export default function ProjectReviewPage() {
           <div className="detail-grid">
             <section className="detail-media">
               <div className="detail-media-heading"><div><span className="section-number">01</span><div><h2>Video</h2><p>Portrait · 9:16 · {project.durationSeconds} sec</p></div></div></div>
-              <video src={project.videoUrl} controls playsInline />
+              {project.videoUrl ? <video src={project.videoUrl} controls playsInline /> : <div className="project-media-unavailable">Video is not available for this Reel.</div>}
             </section>
 
             <aside className="detail-info">
               <div className="detail-media-heading"><div><span className="section-number">02</span><div><h2>Narration</h2><p>Listen to the generated voiceover.</p></div></div></div>
-              <audio className="detail-audio" src={project.audioUrl} controls aria-label="Generated narration" />
+              {project.audioUrl ? <audio className="detail-audio" src={project.audioUrl} controls aria-label="Generated narration" /> : <div className="legacy-content-note">No audio file is available.</div>}
               {project.script ? (
                 <details className="detail-script" open>
                   <summary>Read the full script</summary>
@@ -69,8 +97,8 @@ export default function ProjectReviewPage() {
                 <div className="legacy-content-note">Script and storyboard weren’t retained with this earlier render. New Reels save both for review.</div>
               )}
               <div className="detail-actions">
-                <a className="primary-button" href={project.videoUrl} download>Download video <span aria-hidden="true">↓</span></a>
-                <a className="secondary-button link-button" href={project.audioUrl} download>Download audio</a>
+                {project.videoUrl && <a className="primary-button" href={project.videoUrl} download>Download video <span aria-hidden="true">↓</span></a>}
+                {project.audioUrl && <a className="secondary-button link-button" href={project.audioUrl} download>Download audio</a>}
               </div>
               <div className="detail-created">{project.createdAt ? 'Created ' + formattedDate(project.createdAt) : 'Earlier local render'}</div>
             </aside>
@@ -84,7 +112,7 @@ export default function ProjectReviewPage() {
               </div>
               <ol className="scene-list">
                 {project.scenes.map((scene, index) => (
-                  <li key={scene.heading + '-' + index}>
+                  <li key={scene.sceneId || scene.heading + '-' + index}>
                     <span className="scene-index">{String(index + 1).padStart(2, '0')}</span>
                     <div className="scene-copy"><strong>{scene.heading}</strong><span>{scene.onScreenText || scene.narration}</span></div>
                     <span className="scene-time">~{Math.max(1, Math.round(scene.endSeconds - scene.startSeconds))} sec</span>
@@ -96,8 +124,8 @@ export default function ProjectReviewPage() {
         </>
       ) : (
         <section className="empty-state">
-          <h2>This Reel isn’t in this browser.</h2>
-          <p>Project details are stored locally in the browser where the Reel was created.</p>
+          <h2>This Reel isn’t in your workspace.</h2>
+          <p>Workspace Reels are stored in MongoDB and are only available to active workspace members.</p>
           <Link className="primary-link" href="/projects">Back to Projects</Link>
         </section>
       )}

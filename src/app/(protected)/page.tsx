@@ -2,10 +2,10 @@
 
 import { useEffect, useState, type FormEvent } from 'react';
 import Link from 'next/link';
-import { DEFAULT_PREFERENCES, readPreferences, savePreferences, saveProject, type SavedProject } from '@/lib/client-storage';
+import { DEFAULT_PREFERENCES, readPreferences, savePreferences, type SavedProject } from '@/lib/client-storage';
 
 type Voice = { voice_id: string; name: string; labels?: Record<string, string> };
-type Reel = Omit<SavedProject, 'topic' | 'createdAt'>;
+type Reel = SavedProject;
 
 function SolarIllustration() {
   return (
@@ -78,15 +78,12 @@ export default function Home() {
     try {
       const response = await fetch('/api/generate', {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: { 'content-type': 'application/json', 'Idempotency-Key': crypto.randomUUID() },
         body: JSON.stringify({ topic, voiceId, audience, tone }),
       });
       const data = await response.json();
-      if (!response.ok) throw new Error(data.error || 'Reel generation failed.');
-      const result = data as Reel;
-      setReel(result);
-      const savedProject: SavedProject = { ...result, topic, createdAt: new Date().toISOString() };
-      saveProject(savedProject);
+      if (!response.ok) throw new Error(data.message || data.error || 'Reel generation failed.');
+      setReel(data as Reel);
       setStatus('Your Reel is ready to review.');
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : 'Something went wrong.';

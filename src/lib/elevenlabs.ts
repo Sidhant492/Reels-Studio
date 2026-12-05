@@ -29,7 +29,7 @@ export function resolveVoiceId(selection: string): string {
   return voiceId;
 }
 
-export async function synthesizeSpeech(text: string, voiceId: string): Promise<{ audio: Buffer; alignment: Alignment }> {
+export async function synthesizeSpeech(text: string, voiceId: string): Promise<{ audio: Buffer; alignment: Alignment; requestId?: string }> {
   const apiKey = process.env.ELEVENLABS_API_KEY;
   if (!apiKey) throw new Error('ELEVENLABS_API_KEY is missing. Add it to reel-studio/.env.local.');
   if (!voiceId) throw new Error('Select an ElevenLabs voice before generating the Reel.');
@@ -57,5 +57,9 @@ export async function synthesizeSpeech(text: string, voiceId: string): Promise<{
   if (!alignment?.characters?.length || !alignment.character_end_times_seconds?.length) {
     throw new Error('ElevenLabs returned audio without usable timing data.');
   }
-  return { audio: Buffer.from(payload.audio_base64, 'base64'), alignment };
+  return {
+    audio: Buffer.from(payload.audio_base64, 'base64'),
+    alignment,
+    requestId: response.headers.get('request-id') || response.headers.get('x-request-id') || undefined,
+  };
 }

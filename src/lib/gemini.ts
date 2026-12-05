@@ -147,7 +147,20 @@ export async function createReelPlan(
     const sceneScript = value.scenes.map((scene) => scene.narration.trim()).join(' ');
     const wordCount = countWords(sceneScript);
     if (wordCount >= minWords && wordCount <= maxWords) {
-      return { title: value.title, script: sceneScript, scenes: value.scenes };
+      return {
+        title: value.title,
+        script: sceneScript,
+        scenes: value.scenes,
+        preflight: {
+          status: 'passed',
+          scriptWordCount: wordCount,
+          targetWordRange: { min: minWords, max: maxWords },
+          estimatedWordsPerMinute: wordsPerMinute,
+          estimatedDurationSeconds: Math.round((wordCount / wordsPerMinute) * 60 * 10) / 10,
+          attempts: attempt,
+          checkedAt: new Date(),
+        },
+      };
     }
 
     if (attempt === MAX_PLAN_ATTEMPTS) {
@@ -165,4 +178,3 @@ export async function createReelPlan(
 
   throw new Error('Gemini could not create a script within the target duration range.');
 }
-

@@ -5,13 +5,30 @@ export type UserPreferences = {
 };
 
 export type SavedScene = {
+  sceneId?: string;
   heading: string;
   narration: string;
   onScreenText: string;
+  visualType?: string;
+  visualLabels?: string[];
   startSeconds: number;
   endSeconds: number;
 };
 
+export type SavedMediaAsset = {
+  id: string;
+  kind: 'audio' | 'video' | 'thumbnail' | 'captions';
+  storageProvider: string;
+  contentType: string;
+  byteSize: number;
+  sha256: string;
+  durationSeconds: number | null;
+  width: number | null;
+  height: number | null;
+  codec: string | null;
+  url: string;
+  createdAt: string;
+};
 export type SavedProject = {
   id: string;
   title: string;
@@ -22,6 +39,10 @@ export type SavedProject = {
   audioUrl: string;
   videoUrl: string;
   createdAt: string;
+  status?: string;
+  revisionId?: string | null;
+  jobId?: string | null;
+  mediaAssets?: SavedMediaAsset[];
 };
 
 export const DEFAULT_PREFERENCES: UserPreferences = {
@@ -95,12 +116,8 @@ export function readProjects(): SavedProject[] {
   }
 }
 
-export function saveProject(project: SavedProject): boolean {
-  try {
-    const existing = readProjects().filter((item) => item.id !== project.id);
-    window.localStorage.setItem(scopedKey(PROJECTS_KEY), JSON.stringify([project, ...existing]));
-    return true;
-  } catch {
-    return false;
-  }
+export function removeProjects(ids: string[]) {
+  const removed = new Set(ids);
+  const remaining = readProjects().filter((project) => !removed.has(project.id));
+  window.localStorage.setItem(scopedKey(PROJECTS_KEY), JSON.stringify(remaining));
 }
