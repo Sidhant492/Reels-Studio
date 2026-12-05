@@ -16,7 +16,7 @@ Atlas deployments normally support transactions; leave the setting at `true`.
 
 ## 2. Set up authentication
 
-Copy `.env.example` to `.env.local` and fill in the auth values:
+If `.env.local` does not exist, copy `.env.example` to create it. If it already exists, keep its Gemini and ElevenLabs credentials and add only the missing auth variables below:
 
 - `BETTER_AUTH_SECRET`: a private random secret of at least 32 characters.
 - `BETTER_AUTH_URL`: the exact app origin used in the browser, such as `http://localhost:3000` (no path).
