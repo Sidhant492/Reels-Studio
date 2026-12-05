@@ -394,7 +394,7 @@ export async function createMediaAssetRecords(input: {
       {
         $set: { updatedAt: now },
         $push: { 'steps.$[step].artifactIds': { $each: assets.map((asset) => asset._id) } },
-      },
+      } as any,
       { arrayFilters: [{ 'step.name': 'recording_media' }] },
     );
   }
@@ -716,7 +716,8 @@ export async function getWorkspaceGenerationJob(workspaceIdValue: string, jobIdV
 
   const staleAfterMs = 15 * 60 * 1000;
   if (job.status === 'running' && Date.now() - new Date(job.updatedAt).getTime() > staleAfterMs) {
-    const stepName = GENERATION_STEPS.find((step) => job.currentStep === step) || null;
+    const currentStep = job.currentStep;
+    const stepName = GENERATION_STEPS.find((step) => currentStep === step) || null;
     await failGeneration({
       workspaceId: workspaceIdValue,
       reelId: String(job.reelId),
