@@ -1,0 +1,9 @@
+node_modules/
+.next/
+out/
+dist/
+.env*
+!.env.example
+public/generated/*
+!public/generated/.gitkeep
+*.tsbuildinfo

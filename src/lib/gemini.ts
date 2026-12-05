@@ -1,0 +1,168 @@
+import type { ReelPlan, ReelScene, VisualType } from './types';
+
+const DEFAULT_WORDS_PER_MINUTE = 141;
+const MIN_ESTIMATED_SECONDS = 72;
+const MAX_ESTIMATED_SECONDS = 81;
+const MAX_PLAN_ATTEMPTS = 2;
+
+const visualTypes: VisualType[] = ['process', 'cycle', 'compare', 'concept'];
+
+function parseJson(text: string): unknown {
+  return JSON.parse(text.trim());
+}
+
+function isScene(value: unknown): value is ReelScene {
+  if (!value || typeof value !== 'object') return false;
+  const scene = value as Record<string, unknown>;
+  return typeof scene.heading === 'string'
+    && typeof scene.narration === 'string'
+    && typeof scene.onScreenText === 'string'
+    && typeof scene.visualType === 'string'
+    && visualTypes.includes(scene.visualType as VisualType)
+    && Array.isArray(scene.visualLabels)
+    && scene.visualLabels.every((label) => typeof label === 'string');
+}
+
+function countWords(text: string): number {
+  return text.trim().split(/\s+/).filter(Boolean).length;
+}
+
+function buildPrompt(
+  topic: string,
+  audience: string,
+  tone: string,
+  minWords: number,
+  maxWords: number,
+  wordsPerMinute: number,
+  correction?: string,
+): string {
+  const estimatedMinSeconds = Math.round((minWords / wordsPerMinute) * 60);
+  const estimatedMaxSeconds = Math.round((maxWords / wordsPerMinute) * 60);
+  const lines = [
+    'Create a fact-aware educational Instagram Reel plan for Indian students.',
+    '',
+    'Topic: ' + topic,
+    'Audience: ' + audience,
+    'Tone: ' + tone,
+    '',
+    'Requirements:',
+    '- The complete spoken narration must contain ' + minWords + ' to ' + maxWords + ' words. Aim near the midpoint.',
+    '- For the selected voice, use an estimated speaking rate of ' + wordsPerMinute + ' words per minute. This word range estimates about ' + estimatedMinSeconds + ' to ' + estimatedMaxSeconds + ' seconds of speech, leaving margin inside the required 60 to 90 second range.',
+    '- Count only the narration formed by joining scene narration in order. Do not count the title, headings, on-screen text, or visual labels.',
+    '- Explain one useful idea clearly, with a simple opening hook and a concise ending. Do not add filler to meet the word count.',
+    '- Use 5 to 8 scenes. Each scene must have narration; joining scene narration in order must form the complete spoken script.',
+    '- Make visual directions achievable with simple animated shapes, labels, and arrows. Do not request footage or external images.',
+    '- Use visualType from: process, cycle, compare, concept. Provide 2 to 4 short visualLabels per scene.',
+    '- Keep onScreenText short enough to read on a phone.',
+    '- Do not invent statistics, citations, or facts. Flag uncertainty in the narration when appropriate.',
+    correction || '',
+    '',
+    'Return only valid JSON matching: {"title": string, "script": string, "scenes": [{"heading": string, "narration": string, "onScreenText": string, "visualType": "process"|"cycle"|"compare"|"concept", "visualLabels": string[]}]}.',
+  ];
+  return lines.join('\n');
+}
+
+async function requestPlan(apiKey: string, model: string, prompt: string): Promise<Partial<ReelPlan>> {
+  const url = 'https://generativelanguage.googleapis.com/v1beta/models/'
+    + encodeURIComponent(model)
+    + ':generateContent?key='
+    + encodeURIComponent(apiKey);
+
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      contents: [{ role: 'user', parts: [{ text: prompt }] }],
+      generationConfig: {
+        responseMimeType: 'application/json',
+        responseJsonSchema: {
+          type: 'object',
+          properties: {
+            title: { type: 'string' },
+            script: { type: 'string' },
+            scenes: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  heading: { type: 'string' },
+                  narration: { type: 'string' },
+                  onScreenText: { type: 'string' },
+                  visualType: { type: 'string', enum: ['process', 'cycle', 'compare', 'concept'] },
+                  visualLabels: { type: 'array', items: { type: 'string' } },
+                },
+                required: ['heading', 'narration', 'onScreenText', 'visualType', 'visualLabels'],
+              },
+            },
+          },
+          required: ['title', 'script', 'scenes'],
+        },
+        temperature: 0.5,
+      },
+    }),
+    signal: AbortSignal.timeout(90_000),
+  });
+
+  if (!response.ok) {
+    const detail = await response.text();
+    throw new Error('Gemini request failed (' + response.status + '): ' + detail.slice(0, 500));
+  }
+
+  const payload = await response.json() as {
+    candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+  };
+  const responseText = payload.candidates?.[0]?.content?.parts?.map((part) => part.text || '').join('');
+  if (!responseText) throw new Error('Gemini returned an empty script. Try the prompt again.');
+  return parseJson(responseText) as Partial<ReelPlan>;
+}
+
+export async function createReelPlan(
+  topic: string,
+  audience: string,
+  tone: string,
+  configuredWordsPerMinute = DEFAULT_WORDS_PER_MINUTE,
+): Promise<ReelPlan> {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) throw new Error('GEMINI_API_KEY is missing. Add it to reel-studio/.env.local.');
+
+  const model = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
+  const wordsPerMinute = Number.isFinite(configuredWordsPerMinute)
+    && configuredWordsPerMinute >= 80
+    && configuredWordsPerMinute <= 220
+    ? configuredWordsPerMinute
+    : DEFAULT_WORDS_PER_MINUTE;
+  const minWords = Math.ceil((wordsPerMinute * MIN_ESTIMATED_SECONDS) / 60);
+  const maxWords = Math.floor((wordsPerMinute * MAX_ESTIMATED_SECONDS) / 60);
+  let correction = '';
+
+  for (let attempt = 1; attempt <= MAX_PLAN_ATTEMPTS; attempt += 1) {
+    const prompt = buildPrompt(topic, audience, tone, minWords, maxWords, wordsPerMinute, correction);
+    const value = await requestPlan(apiKey, model, prompt);
+
+    if (typeof value.title !== 'string' || typeof value.script !== 'string'
+      || !Array.isArray(value.scenes) || value.scenes.length < 3 || !value.scenes.every(isScene)) {
+      throw new Error('Gemini returned a script in an unexpected format. Try again.');
+    }
+
+    const sceneScript = value.scenes.map((scene) => scene.narration.trim()).join(' ');
+    const wordCount = countWords(sceneScript);
+    if (wordCount >= minWords && wordCount <= maxWords) {
+      return { title: value.title, script: sceneScript, scenes: value.scenes };
+    }
+
+    if (attempt === MAX_PLAN_ATTEMPTS) {
+      throw new Error(
+        'Gemini produced ' + wordCount + ' spoken words after ' + MAX_PLAN_ATTEMPTS
+        + ' drafts; the target is ' + minWords + ' to ' + maxWords
+        + '. ElevenLabs was not called, so no voiceover credits were used.',
+      );
+    }
+
+    correction = 'Preflight feedback: the previous draft contained ' + wordCount
+      + ' spoken words. Rewrite it to contain ' + minWords + ' to ' + maxWords
+      + ' spoken words while keeping the facts accurate and the narration concise.';
+  }
+
+  throw new Error('Gemini could not create a script within the target duration range.');
+}
+
