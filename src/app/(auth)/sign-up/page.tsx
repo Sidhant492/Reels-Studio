@@ -31,7 +31,7 @@ export default function SignUpPage() {
     try {
       const result = await authClient.signUp.email(
         { name, email, password },
-        { fetchOptions: { headers: { 'x-reelstudio-invite-code': inviteCode } } },
+        { headers: { 'x-reelstudio-invite-code': inviteCode } },
       );
       if (result.error) {
         setError(result.error.message || 'Account creation failed. Check your team email and invite code.');
