@@ -1,8 +1,17 @@
 import { randomUUID } from 'node:crypto';
-import { createReadStream } from 'node:fs';
+import { createReadStream, createWriteStream } from 'node:fs';
+import { stat } from 'node:fs/promises';
+import { pipeline } from 'node:stream/promises';
 import type { S3Client } from '@aws-sdk/client-s3';
 
 export const MEDIA_URL_TTL_SECONDS = 300;
+
+export type GenerationArtifactName = 'speech.json' | 'audio.mp3' | 'video.mp4';
+const GENERATION_ARTIFACT_CONTENT_TYPES: Record<GenerationArtifactName, string> = {
+  'speech.json': 'application/json',
+  'audio.mp3': 'audio/mpeg',
+  'video.mp4': 'video/mp4',
+};
 
 type R2Config = {
   accountId: string;
@@ -42,6 +51,29 @@ async function getClient(config: R2Config) {
   return client;
 }
 
+async function deleteObjectWithRetry(config: R2Config, objectKey: string) {
+  const [{ DeleteObjectCommand }, s3] = await Promise.all([import('@aws-sdk/client-s3'), getClient(config)]);
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      await s3.send(new DeleteObjectCommand({ Bucket: config.bucketName, Key: objectKey }));
+      return;
+    } catch (error) {
+      lastError = error;
+      if (attempt < 2) await new Promise<void>((resolve) => setTimeout(resolve, 200 * (attempt + 1)));
+    }
+  }
+  if (lastError instanceof Error) throw lastError;
+  throw new Error('R2 object cleanup failed.');
+}
+
+function isMissingObjectError(error: unknown) {
+  if (!error || typeof error !== 'object') return false;
+  const candidate = error as { name?: unknown; Code?: unknown; $metadata?: { httpStatusCode?: number } };
+  return candidate.name === 'NoSuchKey' || candidate.name === 'NotFound'
+    || candidate.Code === 'NoSuchKey' || candidate.$metadata?.httpStatusCode === 404;
+}
+
 export function hasR2StorageConfigured() {
   return getR2Config() !== null;
 }
@@ -58,7 +90,7 @@ export async function verifyGenerationStorageWritable() {
   const config = getR2Config();
   if (!config) return;
 
-  const [{ DeleteObjectCommand, PutObjectCommand }, s3] = await Promise.all([
+  const [{ PutObjectCommand }, s3] = await Promise.all([
     import('@aws-sdk/client-s3'),
     getClient(config),
   ]);
@@ -82,10 +114,13 @@ export async function verifyGenerationStorageWritable() {
   }
 
   try {
-    await s3.send(new DeleteObjectCommand({ Bucket: config.bucketName, Key: objectKey }));
+    await deleteObjectWithRetry(config, objectKey);
     cleanupSucceeded = true;
-  } catch {
-    // A failed cleanup is treated as a failed preflight as well.
+  } catch (error) {
+    console.error('R2 write preflight probe cleanup failed.', {
+      objectKey,
+      errorName: error instanceof Error ? error.name : 'UnknownError',
+    });
   }
 
   if (!writeSucceeded || !cleanupSucceeded) {
@@ -95,6 +130,69 @@ export async function verifyGenerationStorageWritable() {
 
 export function getMediaObjectKey(mediaId: string, kind: 'audio' | 'video') {
   return `generated/${mediaId}.${kind === 'audio' ? 'mp3' : 'mp4'}`;
+}
+
+export function getGenerationArtifactObjectKey(jobId: string, name: GenerationArtifactName) {
+  if (!/^[0-9a-f]{24}$/i.test(jobId)) throw new Error('Invalid generation job identifier.');
+  if (!Object.hasOwn(GENERATION_ARTIFACT_CONTENT_TYPES, name)) throw new Error('Invalid generation artifact name.');
+  return `generation-artifacts/${jobId}/${name}`;
+}
+
+export async function uploadGenerationArtifact(jobId: string, name: GenerationArtifactName, filePath: string) {
+  const config = getR2Config();
+  if (!config) {
+    assertGenerationStorageAvailable();
+    return null;
+  }
+
+  const objectKey = getGenerationArtifactObjectKey(jobId, name);
+  const info = await stat(filePath);
+  const [{ PutObjectCommand }, s3] = await Promise.all([import('@aws-sdk/client-s3'), getClient(config)]);
+  await s3.send(new PutObjectCommand({
+    Bucket: config.bucketName,
+    Key: objectKey,
+    Body: createReadStream(filePath),
+    ContentLength: info.size,
+    ContentType: GENERATION_ARTIFACT_CONTENT_TYPES[name],
+    CacheControl: 'private, no-store',
+  }));
+  return objectKey;
+}
+
+export async function downloadGenerationArtifact(jobId: string, name: GenerationArtifactName, destinationPath: string) {
+  const config = getR2Config();
+  if (!config) {
+    assertGenerationStorageAvailable();
+    return false;
+  }
+
+  const objectKey = getGenerationArtifactObjectKey(jobId, name);
+  const [{ GetObjectCommand }, s3] = await Promise.all([import('@aws-sdk/client-s3'), getClient(config)]);
+  let response;
+  try {
+    response = await s3.send(new GetObjectCommand({ Bucket: config.bucketName, Key: objectKey }));
+  } catch (error) {
+    if (isMissingObjectError(error)) return false;
+    throw error;
+  }
+  if (!response.Body) throw new Error('The saved generation artifact is empty.');
+  await pipeline(response.Body as NodeJS.ReadableStream, createWriteStream(destinationPath));
+  return true;
+}
+
+export async function deleteGenerationArtifacts(jobId: string) {
+  const config = getR2Config();
+  if (!config) {
+    assertGenerationStorageAvailable();
+    return;
+  }
+
+  const names: GenerationArtifactName[] = ['speech.json', 'audio.mp3', 'video.mp4'];
+  const results = await Promise.allSettled(names.map((name) => (
+    deleteObjectWithRetry(config, getGenerationArtifactObjectKey(jobId, name))
+  )));
+  const failed = results.filter((result) => result.status === 'rejected');
+  if (failed.length) throw new Error('Some temporary generation artifacts could not be removed from R2.');
 }
 
 export async function uploadPrivateMedia(input: {
@@ -126,8 +224,7 @@ export async function uploadPrivateMedia(input: {
 export async function removePrivateMediaObject(objectKey: string) {
   const config = getR2Config();
   if (!config || !/^generated\/[0-9a-f-]{36}\.(mp3|mp4)$/i.test(objectKey)) return;
-  const [{ DeleteObjectCommand }, s3] = await Promise.all([import('@aws-sdk/client-s3'), getClient(config)]);
-  await s3.send(new DeleteObjectCommand({ Bucket: config.bucketName, Key: objectKey }));
+  await deleteObjectWithRetry(config, objectKey);
 }
 
 export async function downloadPrivateMediaObject(objectKey: string, destinationPath: string) {
@@ -138,8 +235,6 @@ export async function downloadPrivateMediaObject(objectKey: string, destinationP
   const [{ GetObjectCommand }, s3] = await Promise.all([import('@aws-sdk/client-s3'), getClient(config)]);
   const response = await s3.send(new GetObjectCommand({ Bucket: config.bucketName, Key: objectKey }));
   if (!response.Body) throw new Error('The private R2 media object is empty.');
-  const { createWriteStream } = await import('node:fs');
-  const { pipeline } = await import('node:stream/promises');
   await pipeline(response.Body as NodeJS.ReadableStream, createWriteStream(destinationPath));
 }
 

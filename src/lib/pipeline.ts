@@ -1,12 +1,19 @@
 import { randomUUID } from 'node:crypto';
-import { copyFile, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { bundle } from '@remotion/bundler';
 import { renderMedia, selectComposition } from '@remotion/renderer';
 import { createReelPlan } from './gemini';
 import { synthesizeSpeech } from './elevenlabs';
 import { ensurePrivateMediaStorage, getGenerationArtifactDirectory } from './media-storage';
-import { downloadPrivateMediaObject, verifyGenerationStorageWritable } from './r2-storage';
+import {
+  deleteGenerationArtifacts,
+  downloadGenerationArtifact,
+  downloadPrivateMediaObject,
+  getMediaObjectKey,
+  uploadGenerationArtifact,
+  verifyGenerationStorageWritable,
+} from './r2-storage';
 import { renderInVercelSandbox, shouldUseVercelSandbox } from './sandbox-renderer';
 import {
   completeGeneration,
@@ -46,7 +53,7 @@ export type ReelGenerationInput = {
 };
 
 export type DurableStepRunner = <T>(id: string, operation: () => Promise<T>) => Promise<T>;
-type SpeechArtifact = { audioBase64: string; alignment: Alignment; requestId?: string };
+type SpeechArtifact = { alignment: Alignment; requestId?: string; audioBase64?: string };
 
 async function renderBundledVideo(input: {
   renderPublicDir: string;
@@ -91,6 +98,26 @@ function timedScenes(plan: ReelPlan, alignment: Alignment): TimedScene[] {
   });
 }
 
+async function ensureStagedGenerationArtifact(
+  jobId: string,
+  name: 'audio.mp3' | 'video.mp4',
+  filePath: string,
+  fallbackMediaKey?: string,
+) {
+  const localFile = await stat(filePath).catch(() => null);
+  if (localFile?.isFile()) return;
+  if (await downloadGenerationArtifact(jobId, name, filePath)) return;
+  if (fallbackMediaKey) {
+    try {
+      await downloadPrivateMediaObject(fallbackMediaKey, filePath);
+      return;
+    } catch {
+      // Try the next durable source or report the artifact as unavailable.
+    }
+  }
+  throw new Error(`The saved generation artifact ${name} is unavailable.`);
+}
+
 export async function generateReel(input: ReelGenerationInput, stepRunner?: DurableStepRunner) {
   const mediaId = input.mediaId || randomUUID();
   const runStep: DurableStepRunner = stepRunner || ((_id, operation) => operation());
@@ -130,15 +157,6 @@ export async function generateReel(input: ReelGenerationInput, stepRunner?: Dura
         throw new Error('The saved scene revision is missing its audio or timing data.');
       }
       revisionId = saved.revisionId;
-      if (saved.audioAsset.provider === 'r2' && saved.audioAsset.objectKey) {
-        await downloadPrivateMediaObject(saved.audioAsset.objectKey, audioPath);
-      } else if (saved.audioAsset.provider === 'local') {
-        const sourceAudioPath = path.join(privateDir, `${saved.audioAsset.mediaId}.mp3`);
-        await copyFile(sourceAudioPath, audioPath);
-      } else {
-        throw new Error('The saved narration asset uses an unsupported storage provider.');
-      }
-      await copyFile(audioPath, renderAudioPath);
       const inputProps = {
         title: saved.title,
         scenes: saved.scenes,
@@ -148,12 +166,23 @@ export async function generateReel(input: ReelGenerationInput, stepRunner?: Dura
 
       await runStep('generation-rendering', async () => {
         await beginStep('rendering');
+        if (saved.audioAsset.provider === 'r2' && saved.audioAsset.objectKey) {
+          await downloadPrivateMediaObject(saved.audioAsset.objectKey, audioPath);
+        } else if (saved.audioAsset.provider === 'local') {
+          const sourceAudioPath = path.join(privateDir, `${saved.audioAsset.mediaId}.mp3`);
+          await copyFile(sourceAudioPath, audioPath);
+        } else {
+          throw new Error('The saved narration asset uses an unsupported storage provider.');
+        }
+        await copyFile(audioPath, renderAudioPath);
         await renderBundledVideo({ renderPublicDir, inputProps, outputPath: videoPath });
+        await uploadGenerationArtifact(input.jobId, 'video.mp4', videoPath);
         await finishStep('rendering');
       });
 
       const assets = await runStep('generation-recording-media', async () => {
         await beginStep('recording_media');
+        await ensureStagedGenerationArtifact(input.jobId, 'video.mp4', videoPath, getMediaObjectKey(mediaId, 'video'));
         const savedAssets = await createMediaAssetRecords({
           workspaceId: input.workspaceId,
           reelId: input.reelId,
@@ -172,6 +201,12 @@ export async function generateReel(input: ReelGenerationInput, stepRunner?: Dura
         });
         await finishStep('recording_media');
         await completeGeneration(input.workspaceId, input.reelId, input.jobId);
+        await deleteGenerationArtifacts(input.jobId).catch((error) => {
+          console.error('Could not clean completed generation artifacts from R2.', {
+            jobId: input.jobId,
+            errorName: error instanceof Error ? error.name : 'UnknownError',
+          });
+        });
         return savedAssets;
       });
 
@@ -230,43 +265,62 @@ export async function generateReel(input: ReelGenerationInput, stepRunner?: Dura
       } catch {
         storedSpeech = null;
       }
+      if (!storedSpeech) {
+        const downloaded = await downloadGenerationArtifact(input.jobId, 'speech.json', speechArtifactPath);
+        if (downloaded) storedSpeech = JSON.parse(await readFile(speechArtifactPath, 'utf8')) as SpeechArtifact;
+      }
 
-      if (!storedSpeech?.audioBase64 || !storedSpeech.alignment) {
+      if (!storedSpeech?.alignment) {
+        const localAudio = await stat(audioPath).catch(() => null);
+        const remoteAudio = localAudio ? false : await downloadGenerationArtifact(input.jobId, 'audio.mp3', audioPath);
+        if (localAudio || remoteAudio) {
+          throw new Error('Saved narration alignment is unavailable; refusing to synthesize the voiceover again.');
+        }
         await updateGenerationUsage({
           workspaceId: input.workspaceId,
           jobId: input.jobId,
           elevenlabsCharacters: plan.script.length,
         });
         const speech = await synthesizeSpeech(plan.script, input.voiceId);
+        await writeFile(audioPath, speech.audio);
         storedSpeech = {
           audioBase64: speech.audio.toString('base64'),
           alignment: speech.alignment,
           requestId: speech.requestId,
         };
-        const temporaryPath = speechArtifactPath + '.tmp';
-        await writeFile(temporaryPath, JSON.stringify(storedSpeech));
-        await rename(temporaryPath, speechArtifactPath);
+      } else if (storedSpeech.audioBase64) {
+        await writeFile(audioPath, Buffer.from(storedSpeech.audioBase64, 'base64'));
+      } else {
+        await ensureStagedGenerationArtifact(input.jobId, 'audio.mp3', audioPath, getMediaObjectKey(mediaId, 'audio'));
+        storedSpeech = {
+          audioBase64: (await readFile(audioPath)).toString('base64'),
+          alignment: storedSpeech.alignment,
+          requestId: storedSpeech.requestId,
+        };
       }
+
+      const temporaryPath = speechArtifactPath + '.tmp';
+      await writeFile(temporaryPath, JSON.stringify(storedSpeech));
+      await rename(temporaryPath, speechArtifactPath);
+      await uploadGenerationArtifact(input.jobId, 'speech.json', speechArtifactPath);
+      await uploadGenerationArtifact(input.jobId, 'audio.mp3', audioPath);
       await updateGenerationUsage({
         workspaceId: input.workspaceId,
         jobId: input.jobId,
         elevenlabsRequestId: storedSpeech.requestId || null,
       });
       await finishStep('synthesizing');
-      return { requestId: storedSpeech.requestId || null };
+      return {
+        requestId: storedSpeech.requestId || null,
+        alignment: storedSpeech.alignment,
+        artifactJobId: input.jobId,
+      };
     });
-    const storedSpeech = JSON.parse(await readFile(speechArtifactPath, 'utf8')) as { audioBase64: string; alignment: Alignment; requestId?: string };
-    if (!storedSpeech.audioBase64 || !storedSpeech.alignment) throw new Error('Saved narration artifacts are unavailable.');
-    const speech = {
-      audio: Buffer.from(storedSpeech.audioBase64, 'base64'),
-      alignment: storedSpeech.alignment,
-      requestId: speechMetadata.requestId || storedSpeech.requestId,
-    };
 
     const aligned = await runStep('generation-aligning', async () => {
       await beginStep('aligning');
-      const scenes = timedScenes(plan, speech.alignment);
-      const durationSeconds = speech.alignment.character_end_times_seconds.at(-1) || 60;
+      const scenes = timedScenes(plan, speechMetadata.alignment);
+      const durationSeconds = speechMetadata.alignment.character_end_times_seconds.at(-1) || 60;
       await updateRevisionAlignment({
         workspaceId: input.workspaceId,
         reelId: input.reelId,
@@ -282,8 +336,6 @@ export async function generateReel(input: ReelGenerationInput, stepRunner?: Dura
     });
     const { scenes, durationSeconds } = aligned;
 
-    await writeFile(audioPath, speech.audio);
-    await writeFile(renderAudioPath, speech.audio);
     const inputProps = {
       title: plan.title,
       scenes,
@@ -293,12 +345,17 @@ export async function generateReel(input: ReelGenerationInput, stepRunner?: Dura
 
     await runStep('generation-rendering', async () => {
       await beginStep('rendering');
+      await ensureStagedGenerationArtifact(speechMetadata.artifactJobId, 'audio.mp3', audioPath, getMediaObjectKey(mediaId, 'audio'));
+      await copyFile(audioPath, renderAudioPath);
       await renderBundledVideo({ renderPublicDir, inputProps, outputPath: videoPath });
+      await uploadGenerationArtifact(input.jobId, 'video.mp4', videoPath);
       await finishStep('rendering');
     });
 
     const assets = await runStep('generation-recording-media', async () => {
       await beginStep('recording_media');
+      await ensureStagedGenerationArtifact(speechMetadata.artifactJobId, 'audio.mp3', audioPath, getMediaObjectKey(mediaId, 'audio'));
+      await ensureStagedGenerationArtifact(input.jobId, 'video.mp4', videoPath, getMediaObjectKey(mediaId, 'video'));
       const savedAssets = await createMediaAssetRecords({
         workspaceId: input.workspaceId,
         reelId: input.reelId,
@@ -327,6 +384,12 @@ export async function generateReel(input: ReelGenerationInput, stepRunner?: Dura
       });
       await finishStep('recording_media');
       await completeGeneration(input.workspaceId, input.reelId, input.jobId);
+      await deleteGenerationArtifacts(input.jobId).catch((error) => {
+        console.error('Could not clean completed generation artifacts from R2.', {
+          jobId: input.jobId,
+          errorName: error instanceof Error ? error.name : 'UnknownError',
+        });
+      });
       return savedAssets;
     });
 
@@ -357,6 +420,12 @@ export async function generateReel(input: ReelGenerationInput, stepRunner?: Dura
         expectedStatuses: ['queued', 'running'],
       }).catch(() => undefined),
       deleteMediaAssetRecordsForJob(input.workspaceId, input.jobId).catch(() => undefined),
+      deleteGenerationArtifacts(input.jobId).catch((cleanupError) => {
+        console.error('Could not clean failed generation artifacts from R2.', {
+          jobId: input.jobId,
+          errorName: cleanupError instanceof Error ? cleanupError.name : 'UnknownError',
+        });
+      }),
       audioPath ? rm(audioPath, { force: true }) : Promise.resolve(),
       videoPath ? rm(videoPath, { force: true }) : Promise.resolve(),
     ]);
