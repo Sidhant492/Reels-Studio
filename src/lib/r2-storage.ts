@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import type { S3Client } from '@aws-sdk/client-s3';
 
@@ -49,6 +50,46 @@ export function assertGenerationStorageAvailable() {
   const config = getR2Config();
   if (!config && (process.env.NODE_ENV === 'production' || process.env.VERCEL === '1')) {
     throw new Error('Private R2 storage is required for hosted generation. Configure the four R2 environment variables.');
+  }
+}
+
+export async function verifyGenerationStorageWritable() {
+  assertGenerationStorageAvailable();
+  const config = getR2Config();
+  if (!config) return;
+
+  const [{ DeleteObjectCommand, PutObjectCommand }, s3] = await Promise.all([
+    import('@aws-sdk/client-s3'),
+    getClient(config),
+  ]);
+  const objectKey = getMediaObjectKey(randomUUID(), 'video');
+  const body = Buffer.from('reel-studio-r2-write-check');
+  let writeSucceeded = false;
+  let cleanupSucceeded = false;
+
+  try {
+    await s3.send(new PutObjectCommand({
+      Bucket: config.bucketName,
+      Key: objectKey,
+      Body: body,
+      ContentLength: body.byteLength,
+      ContentType: 'application/octet-stream',
+      CacheControl: 'private, no-store',
+    }));
+    writeSucceeded = true;
+  } catch {
+    // Keep provider errors private; routes return a stable storage error to clients.
+  }
+
+  try {
+    await s3.send(new DeleteObjectCommand({ Bucket: config.bucketName, Key: objectKey }));
+    cleanupSucceeded = true;
+  } catch {
+    // A failed cleanup is treated as a failed preflight as well.
+  }
+
+  if (!writeSucceeded || !cleanupSucceeded) {
+    throw new Error('R2 write access could not be verified. Check the bucket and Object Read & Write credentials.');
   }
 }
 

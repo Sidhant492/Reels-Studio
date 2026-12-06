@@ -7,7 +7,7 @@ import {
   listApprovedWorkspaceVoices,
 } from '@/lib/reel-repository';
 import { getWorkspaceAccess, hasTrustedRequestOrigin } from '@/lib/workspace';
-import { assertGenerationStorageAvailable } from '@/lib/r2-storage';
+import { verifyGenerationStorageWritable } from '@/lib/r2-storage';
 
 export const runtime = 'nodejs';
 
@@ -23,12 +23,6 @@ export async function POST(request: Request, context: RouteContext) {
   if (access.context.role === 'reviewer') {
     return v1Error(requestId, 'ROLE_NOT_ALLOWED', 'Reviewers cannot generate Reels.', 403);
   }
-  try {
-    assertGenerationStorageAvailable();
-  } catch {
-    return v1Error(requestId, 'MEDIA_STORAGE_NOT_CONFIGURED', 'Configure private R2 storage before starting generation.', 503);
-  }
-
   const body = await readV1JsonObject(request);
   if (!body || Object.keys(body).some((key) => key !== 'voiceProfileId')) {
     return v1Error(requestId, 'INVALID_JSON', 'Provide a JSON object with only voiceProfileId.', 400);
@@ -50,6 +44,12 @@ export async function POST(request: Request, context: RouteContext) {
     });
     if (!voices.some((voice) => voice.id === body.voiceProfileId)) {
       return v1Error(requestId, 'VOICE_NOT_API_ELIGIBLE', 'Choose an enabled, approved voice from this workspace catalog.', 422);
+    }
+
+    try {
+      await verifyGenerationStorageWritable();
+    } catch {
+      return v1Error(requestId, 'MEDIA_STORAGE_NOT_READY', 'Private media storage is unavailable. Check the R2 bucket and Object Read & Write credentials.', 503);
     }
 
     const records = await createDraftGenerationRecords({

@@ -3,7 +3,7 @@ import { enqueueGenerationJob } from '@/lib/generation-workflow';
 import { readV1JsonObject, v1Error, v1Json, v1WorkspaceAccessError } from '@/lib/api-v1';
 import { createSceneRenderGenerationRecords, getWorkspaceReel } from '@/lib/reel-repository';
 import { getWorkspaceAccess, hasTrustedRequestOrigin } from '@/lib/workspace';
-import { assertGenerationStorageAvailable } from '@/lib/r2-storage';
+import { verifyGenerationStorageWritable } from '@/lib/r2-storage';
 
 export const runtime = 'nodejs';
 
@@ -20,12 +20,6 @@ export async function POST(request: Request, context: RouteContext) {
   if (access.context.role === 'reviewer') {
     return v1Error(requestId, 'ROLE_NOT_ALLOWED', 'Reviewers cannot edit Reel scenes.', 403);
   }
-  try {
-    assertGenerationStorageAvailable();
-  } catch {
-    return v1Error(requestId, 'MEDIA_STORAGE_NOT_CONFIGURED', 'Configure private R2 storage before starting generation.', 503);
-  }
-
   const idempotencyKey = request.headers.get('idempotency-key')?.trim() || '';
   if (!idempotencyKey || idempotencyKey.length > 128) {
     return v1Error(requestId, 'INVALID_IDEMPOTENCY_KEY', 'Send a valid Idempotency-Key header.', 400);
@@ -48,6 +42,12 @@ export async function POST(request: Request, context: RouteContext) {
 
   const { reelId, revisionId, sceneId } = await context.params;
   if (!/^scene-\d{1,2}$/.test(sceneId)) return v1Error(requestId, 'SCENE_NOT_FOUND', 'Scene identifier is invalid.', 404);
+
+  try {
+    await verifyGenerationStorageWritable();
+  } catch {
+    return v1Error(requestId, 'MEDIA_STORAGE_NOT_READY', 'Private media storage is unavailable. Check the R2 bucket and Object Read & Write credentials.', 503);
+  }
 
   try {
     const records = await createSceneRenderGenerationRecords({

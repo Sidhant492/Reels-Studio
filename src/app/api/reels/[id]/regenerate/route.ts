@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { enqueueGenerationJob } from '@/lib/generation-workflow';
 import { createRevisionGenerationRecords, getWorkspaceReel } from '@/lib/reel-repository';
 import { getWorkspaceAccess, hasTrustedRequestOrigin, workspaceAccessError } from '@/lib/workspace';
-import { assertGenerationStorageAvailable } from '@/lib/r2-storage';
+import { verifyGenerationStorageWritable } from '@/lib/r2-storage';
 
 export const runtime = 'nodejs';
 
@@ -18,12 +18,6 @@ export async function POST(request: Request, context: RouteContext) {
   if (access.context.role === 'reviewer') {
     return NextResponse.json({ error: 'ROLE_NOT_ALLOWED', message: 'Reviewers cannot generate Reel revisions.' }, { status: 403 });
   }
-  try {
-    assertGenerationStorageAvailable();
-  } catch {
-    return NextResponse.json({ error: 'MEDIA_STORAGE_NOT_CONFIGURED', message: 'Configure private R2 storage before starting generation.' }, { status: 503 });
-  }
-
   const idempotencyKey = request.headers.get('idempotency-key')?.trim() || '';
   if (!idempotencyKey || idempotencyKey.length > 128) {
     return NextResponse.json({ error: 'INVALID_IDEMPOTENCY_KEY', message: 'Send a valid Idempotency-Key header.' }, { status: 400 });
@@ -38,6 +32,12 @@ export async function POST(request: Request, context: RouteContext) {
   }
   if (topic.length < 4 || topic.length > 800) {
     return NextResponse.json({ error: 'INVALID_TOPIC', message: 'Enter a revised prompt between 4 and 800 characters.' }, { status: 422 });
+  }
+
+  try {
+    await verifyGenerationStorageWritable();
+  } catch {
+    return NextResponse.json({ error: 'MEDIA_STORAGE_NOT_READY', message: 'Private media storage is unavailable. Check the R2 bucket and Object Read & Write credentials.' }, { status: 503 });
   }
 
   const { id } = await context.params;

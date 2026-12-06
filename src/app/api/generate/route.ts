@@ -4,6 +4,7 @@ import { resolveVoiceId } from '@/lib/elevenlabs';
 import { enqueueGenerationJob } from '@/lib/generation-workflow';
 import { createGenerationRecords, getWorkspaceReel } from '@/lib/reel-repository';
 import { getWorkspaceAccess, hasTrustedRequestOrigin, workspaceAccessError } from '@/lib/workspace';
+import { verifyGenerationStorageWritable } from '@/lib/r2-storage';
 
 export const runtime = 'nodejs';
 export async function POST(request: Request) {
@@ -43,6 +44,15 @@ export async function POST(request: Request) {
     providerVoiceId = resolveVoiceId(voiceSelection);
   } catch (error) {
     return NextResponse.json({ error: error instanceof Error ? error.message : 'Choose a configured voice.' }, { status: 422 });
+  }
+
+  try {
+    await verifyGenerationStorageWritable();
+  } catch {
+    return NextResponse.json({
+      error: 'MEDIA_STORAGE_NOT_READY',
+      message: 'Private media storage is unavailable. Check the R2 bucket and Object Read & Write credentials.',
+    }, { status: 503 });
   }
 
   let records: Awaited<ReturnType<typeof createGenerationRecords>>;
