@@ -171,9 +171,17 @@ export default function ProjectReviewPage() {
         if (response.status === 404) {
           const updatedProject = await refreshProject().catch(() => null);
           if (cancelled || !isCurrentJob()) return;
-          if (updatedProject) setProject(updatedProject);
+          if (!updatedProject) {
+            setRevisionError('The job is missing. Retrying the Reel status check…');
+            scheduleCheck();
+            return;
+          }
+          setProject(updatedProject);
+          if (updatedProject.topic) setRevisionTopic(updatedProject.topic);
           clearPendingRequest();
-          setRevisionError('The previous revision job could not be found. Refresh the Reel and retry if it is still awaiting changes.');
+          setRevisionError(updatedProject?.status === 'failed'
+            ? 'The previous job record was missing, so the Reel was marked failed. You can submit a new revision.'
+            : 'The previous revision job could not be found. Refresh the Reel and retry if it is still awaiting changes.');
           return;
         }
         if (!response.ok || !data.job) throw new Error(data.message || 'Could not check revision status.');

@@ -1208,7 +1208,13 @@ export async function getWorkspaceGenerationJob(workspaceIdValue: string, jobIdV
   const workspaceId = toObjectId(workspaceIdValue);
   const jobId = toObjectId(jobIdValue);
   let job = await db.collection('generation_jobs').findOne({ _id: jobId, workspaceId });
-  if (!job) return null;
+  if (!job) {
+    await db.collection('reels').updateOne(
+      { workspaceId, currentJobId: jobId, status: 'generating' },
+      { $set: { status: 'failed', updatedAt: new Date() } },
+    );
+    return null;
+  }
 
   const staleAfterMs = 15 * 60 * 1000;
   const activeStatuses = ['queued', 'running'];
