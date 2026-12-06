@@ -45,6 +45,13 @@ export function hasR2StorageConfigured() {
   return getR2Config() !== null;
 }
 
+export function assertGenerationStorageAvailable() {
+  const config = getR2Config();
+  if (!config && (process.env.NODE_ENV === 'production' || process.env.VERCEL === '1')) {
+    throw new Error('Private R2 storage is required for hosted generation. Configure the four R2 environment variables.');
+  }
+}
+
 export function getMediaObjectKey(mediaId: string, kind: 'audio' | 'video') {
   return `generated/${mediaId}.${kind === 'audio' ? 'mp3' : 'mp4'}`;
 }
@@ -56,11 +63,9 @@ export async function uploadPrivateMedia(input: {
   contentType: string;
   byteSize: number;
 }) {
+  assertGenerationStorageAvailable();
   const config = getR2Config();
   if (!config) {
-    if (process.env.NODE_ENV === 'production' || process.env.VERCEL === '1') {
-      throw new Error('Private R2 storage is required for hosted generation. Configure the four R2 environment variables.');
-    }
     return { provider: 'local' as const, objectKey: getMediaObjectKey(input.mediaId, input.kind) };
   }
 

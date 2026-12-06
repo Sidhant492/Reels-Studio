@@ -11,6 +11,8 @@ type RenderProps = {
 
 const REMOTION_VERSION = '4.0.548';
 const SANDBOX_ROOT = '/vercel/sandbox/reel-render';
+const SANDBOX_SESSION_MAX_MS = 240_000;
+const SANDBOX_SESSION_MIN_MS = 30_000;
 
 async function collectBundleFiles(directory: string, relativeDirectory = ''): Promise<Array<{ path: string; content: Buffer }>> {
   const entries = await readdir(path.join(directory, relativeDirectory), { withFileTypes: true });
@@ -39,10 +41,10 @@ export async function renderInVercelSandbox(input: {
   inputProps: RenderProps;
   outputPath: string;
 }) {
-  const configuredTimeout = Number(process.env.REMOTION_SANDBOX_TIMEOUT_MS || 20 * 60 * 1000);
+  const configuredTimeout = Number(process.env.REMOTION_SANDBOX_TIMEOUT_MS || SANDBOX_SESSION_MAX_MS);
   const timeout = Number.isFinite(configuredTimeout)
-    ? Math.max(5 * 60 * 1000, Math.min(configuredTimeout, 40 * 60 * 1000))
-    : 20 * 60 * 1000;
+    ? Math.max(SANDBOX_SESSION_MIN_MS, Math.min(configuredTimeout, SANDBOX_SESSION_MAX_MS))
+    : SANDBOX_SESSION_MAX_MS;
   const { Sandbox } = await import('@vercel/sandbox');
   const snapshotId = process.env.REMOTION_SANDBOX_SNAPSHOT_ID?.trim();
   const sandbox = snapshotId

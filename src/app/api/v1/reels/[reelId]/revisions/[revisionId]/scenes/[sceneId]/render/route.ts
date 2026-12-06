@@ -3,6 +3,7 @@ import { enqueueGenerationJob } from '@/lib/generation-workflow';
 import { readV1JsonObject, v1Error, v1Json, v1WorkspaceAccessError } from '@/lib/api-v1';
 import { createSceneRenderGenerationRecords, getWorkspaceReel } from '@/lib/reel-repository';
 import { getWorkspaceAccess, hasTrustedRequestOrigin } from '@/lib/workspace';
+import { assertGenerationStorageAvailable } from '@/lib/r2-storage';
 
 export const runtime = 'nodejs';
 
@@ -18,6 +19,11 @@ export async function POST(request: Request, context: RouteContext) {
   if (access.status !== 'ok') return v1WorkspaceAccessError(access, requestId);
   if (access.context.role === 'reviewer') {
     return v1Error(requestId, 'ROLE_NOT_ALLOWED', 'Reviewers cannot edit Reel scenes.', 403);
+  }
+  try {
+    assertGenerationStorageAvailable();
+  } catch {
+    return v1Error(requestId, 'MEDIA_STORAGE_NOT_CONFIGURED', 'Configure private R2 storage before starting generation.', 503);
   }
 
   const idempotencyKey = request.headers.get('idempotency-key')?.trim() || '';

@@ -6,7 +6,7 @@ import { renderMedia, selectComposition } from '@remotion/renderer';
 import { createReelPlan } from './gemini';
 import { synthesizeSpeech } from './elevenlabs';
 import { ensurePrivateMediaStorage, getGenerationArtifactDirectory } from './media-storage';
-import { downloadPrivateMediaObject } from './r2-storage';
+import { assertGenerationStorageAvailable, downloadPrivateMediaObject } from './r2-storage';
 import { renderInVercelSandbox, shouldUseVercelSandbox } from './sandbox-renderer';
 import {
   completeGeneration,
@@ -112,6 +112,7 @@ export async function generateReel(input: ReelGenerationInput, stepRunner?: Dura
   }
 
   try {
+    assertGenerationStorageAvailable();
     const privateDir = await ensurePrivateMediaStorage();
     audioPath = path.join(privateDir, `${mediaId}.mp3`);
     videoPath = path.join(privateDir, `${mediaId}.mp4`);
@@ -362,5 +363,10 @@ export async function generateReel(input: ReelGenerationInput, stepRunner?: Dura
     throw error;
   } finally {
     if (renderPublicDir) await rm(renderPublicDir, { recursive: true, force: true });
+    if (process.env.VERCEL === '1') {
+      const stagingFiles = [audioPath, videoPath].filter(Boolean).map((filePath) => rm(filePath, { force: true }));
+      if (generationArtifactDir) stagingFiles.push(rm(generationArtifactDir, { recursive: true, force: true }));
+      await Promise.all(stagingFiles.map((cleanup) => cleanup.catch(() => undefined)));
+    }
   }
 }

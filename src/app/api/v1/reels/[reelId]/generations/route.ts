@@ -7,6 +7,7 @@ import {
   listApprovedWorkspaceVoices,
 } from '@/lib/reel-repository';
 import { getWorkspaceAccess, hasTrustedRequestOrigin } from '@/lib/workspace';
+import { assertGenerationStorageAvailable } from '@/lib/r2-storage';
 
 export const runtime = 'nodejs';
 
@@ -21,6 +22,11 @@ export async function POST(request: Request, context: RouteContext) {
   if (access.status !== 'ok') return v1WorkspaceAccessError(access, requestId);
   if (access.context.role === 'reviewer') {
     return v1Error(requestId, 'ROLE_NOT_ALLOWED', 'Reviewers cannot generate Reels.', 403);
+  }
+  try {
+    assertGenerationStorageAvailable();
+  } catch {
+    return v1Error(requestId, 'MEDIA_STORAGE_NOT_CONFIGURED', 'Configure private R2 storage before starting generation.', 503);
   }
 
   const body = await readV1JsonObject(request);
