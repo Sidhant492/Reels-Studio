@@ -22,7 +22,7 @@ function formattedDate(date: string) {
   return Number.isNaN(value.getTime()) ? 'Date unavailable' : new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium' }).format(value);
 }
 
-type PendingRevisionRequest = { idempotencyKey: string; topic: string };
+type PendingRevisionRequest = { idempotencyKey: string; topic: string; jobId?: string };
 
 function revisionRequestStorageKey(reelId: string) {
   const userId = document.querySelector<HTMLElement>('.app-shell')?.dataset.userId || 'unknown-user';
@@ -34,12 +34,14 @@ function readPendingRevisionRequest(reelId: string): PendingRevisionRequest | nu
     const raw = sessionStorage.getItem(revisionRequestStorageKey(reelId));
     if (!raw) return null;
     const value = JSON.parse(raw) as Partial<PendingRevisionRequest>;
+    const jobId = value.jobId;
     if (typeof value.idempotencyKey !== 'string' || value.idempotencyKey.length < 16 || value.idempotencyKey.length > 128
-      || typeof value.topic !== 'string' || value.topic.length < 4 || value.topic.length > 800) {
+      || typeof value.topic !== 'string' || value.topic.length < 4 || value.topic.length > 800
+      || (jobId !== undefined && (typeof jobId !== 'string' || !/^[0-9a-f]{24}$/i.test(jobId)))) {
       sessionStorage.removeItem(revisionRequestStorageKey(reelId));
       return null;
     }
-    return { idempotencyKey: value.idempotencyKey, topic: value.topic };
+    return { idempotencyKey: value.idempotencyKey, topic: value.topic, ...(jobId ? { jobId } : {}) };
   } catch {
     return null;
   }
@@ -68,6 +70,7 @@ export default function ProjectReviewPage() {
   const [revisionTopic, setRevisionTopic] = useState('');
   const [revisionBusy, setRevisionBusy] = useState(false);
   const [revisionPending, setRevisionPending] = useState(false);
+  const [revisionJobId, setRevisionJobId] = useState<string | null>(null);
   const [revisionError, setRevisionError] = useState('');
   const [revisionMessage, setRevisionMessage] = useState('');
   const pendingRevisionRef = useRef<PendingRevisionRequest | null>(null);
@@ -77,6 +80,7 @@ export default function ProjectReviewPage() {
     let cancelled = false;
     pendingRevisionRef.current = null;
     setRevisionPending(false);
+    setRevisionJobId(null);
     setRevisionError('');
     setRevisionMessage('');
 
@@ -102,8 +106,10 @@ export default function ProjectReviewPage() {
             pendingRevisionRef.current = pendingRevision;
             setRevisionTopic(pendingRevision.topic);
             setRevisionPending(true);
+            setRevisionJobId(pendingRevision.jobId || null);
           } else {
             setRevisionTopic(loadedProject.topic);
+            setRevisionJobId(null);
           }
         }
       } catch (cause) {
@@ -115,8 +121,10 @@ export default function ProjectReviewPage() {
             pendingRevisionRef.current = pendingRevision;
             setRevisionTopic(pendingRevision.topic);
             setRevisionPending(true);
+            setRevisionJobId(pendingRevision.jobId || null);
           } else {
             setRevisionTopic(localProject?.topic || '');
+            setRevisionJobId(null);
           }
           setError(cause instanceof Error ? cause.message : 'Could not load this Reel.');
         }
@@ -128,6 +136,86 @@ export default function ProjectReviewPage() {
     void loadProject();
     return () => { cancelled = true; };
   }, [params.id]);
+
+  useEffect(() => {
+    if (!revisionPending || !revisionJobId || isSample) return;
+
+    const jobId = revisionJobId;
+    const reelId = params.id;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const isCurrentJob = () => pendingRevisionRef.current?.jobId === jobId;
+    const clearPendingRequest = () => {
+      if (!isCurrentJob()) return;
+      pendingRevisionRef.current = null;
+      writePendingRevisionRequest(reelId, null);
+      setRevisionJobId(null);
+      setRevisionPending(false);
+    };
+    const scheduleCheck = () => {
+      timer = setTimeout(() => void checkJob(), 15_000);
+    };
+
+    async function refreshProject() {
+      const response = await fetch('/api/reels/' + encodeURIComponent(reelId), { cache: 'no-store' });
+      const data = await response.json() as { reel?: SavedProject };
+      return response.ok ? data.reel || null : null;
+    }
+
+    async function checkJob() {
+      try {
+        const response = await fetch('/api/jobs/' + encodeURIComponent(jobId), { cache: 'no-store' });
+        const data = await response.json() as { job?: { status?: string }; message?: string };
+        if (cancelled || !isCurrentJob()) return;
+
+        if (response.status === 404) {
+          const updatedProject = await refreshProject().catch(() => null);
+          if (cancelled || !isCurrentJob()) return;
+          if (updatedProject) setProject(updatedProject);
+          clearPendingRequest();
+          setRevisionError('The previous revision job could not be found. Refresh the Reel and retry if it is still awaiting changes.');
+          return;
+        }
+        if (!response.ok || !data.job) throw new Error(data.message || 'Could not check revision status.');
+
+        if (data.job.status === 'succeeded') {
+          const updatedProject = await refreshProject();
+          if (cancelled || !isCurrentJob()) return;
+          if (!updatedProject) {
+            scheduleCheck();
+            return;
+          }
+          clearPendingRequest();
+          setProject(updatedProject);
+          setRevisionTopic(updatedProject.topic || '');
+          setRevisionError('');
+          setRevisionMessage('New revision generated. It is ready for review.');
+          return;
+        }
+
+        if (data.job.status === 'failed' || data.job.status === 'cancelled') {
+          const updatedProject = await refreshProject().catch(() => null);
+          if (cancelled || !isCurrentJob()) return;
+          if (updatedProject) setProject(updatedProject);
+          clearPendingRequest();
+          setRevisionError(`The previous revision ${data.job.status}. You can submit again to generate a new revision.`);
+          return;
+        }
+
+        setRevisionMessage(`Revision status: ${data.job.status || 'in progress'}. Checking again shortly.`);
+        scheduleCheck();
+      } catch {
+        if (!cancelled) scheduleCheck();
+      }
+    }
+
+    setRevisionMessage('Checking the previous revision status…');
+    void checkJob();
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, [isSample, params.id, revisionJobId, revisionPending]);
 
   const canReview = role === 'owner' || role === 'reviewer';
   const canGenerateRevision = role === 'owner' || role === 'editor';
@@ -186,14 +274,19 @@ export default function ProjectReviewPage() {
       writePendingRevisionRequest(project.id, pending);
     }
 
-    const keepRequest = () => {
-      pendingRevisionRef.current = pending;
-      writePendingRevisionRequest(project.id, pending);
+    const keepRequest = (jobId?: string) => {
+      if (!pending) return;
+      const next = jobId ? { ...pending, jobId } : pending;
+      pending = next;
+      pendingRevisionRef.current = next;
+      writePendingRevisionRequest(project.id, next);
+      setRevisionJobId(next.jobId || null);
       setRevisionPending(true);
     };
     const clearRequest = () => {
       pendingRevisionRef.current = null;
       writePendingRevisionRequest(project.id, null);
+      setRevisionJobId(null);
       setRevisionPending(false);
     };
 
@@ -223,10 +316,19 @@ export default function ProjectReviewPage() {
       if (!response.ok) {
         const existingRequest = response.status === 409 && data.error === 'GENERATION_ALREADY_EXISTS';
         if (existingRequest && data.status !== 'failed' && data.status !== 'cancelled') {
-          keepRequest();
-          setRevisionMessage('This revision is already queued or running. Retry this same request later to retrieve its result.');
+          keepRequest(typeof data.jobId === 'string' ? data.jobId : undefined);
+          setRevisionMessage('This revision already exists. We’re checking its status and will refresh the Reel when it is ready.');
         } else {
           clearRequest();
+          if (existingRequest && data.status === 'failed') {
+            try {
+              const refresh = await fetch('/api/reels/' + encodeURIComponent(project.id), { cache: 'no-store' });
+              const latest = await refresh.json().catch(() => null);
+              if (refresh.ok && latest?.reel) setProject(latest.reel as SavedProject);
+            } catch {
+              // Keep the failed response actionable even if refreshing the Reel is unavailable.
+            }
+          }
           setRevisionError(existingRequest && data.status === 'failed'
             ? 'The revision failed. You can submit again to create another revision.'
             : data.message || data.error || 'Could not generate the revised Reel.');

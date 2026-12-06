@@ -998,11 +998,17 @@ function isoDate(value: unknown) {
 }
 
 function serializeReel(reel: Record<string, any>, revision: Record<string, any> | null, assets: Record<string, any>[], job?: Record<string, any> | null) {
-  const audio = assets.find((asset) => asset.kind === 'audio' && !asset.deletedAt);
-  const video = assets.find((asset) => asset.kind === 'video' && !asset.deletedAt);
-  const mediaReports = assets.filter((asset) => !asset.deletedAt).map((asset) => ({
+  const activeAssets = assets.filter((asset) => !asset.deletedAt);
+  const currentRevisionId = revision?._id ? String(revision._id) : null;
+  const currentRevisionAssets = currentRevisionId
+    ? activeAssets.filter((asset) => String(asset.revisionId) === currentRevisionId)
+    : [];
+  const audio = currentRevisionAssets.find((asset) => asset.kind === 'audio');
+  const video = currentRevisionAssets.find((asset) => asset.kind === 'video');
+  const mediaReports = activeAssets.map((asset) => ({
     id: String(asset._id),
     kind: asset.kind,
+    revisionId: asset.revisionId ? String(asset.revisionId) : null,
     storageProvider: String(asset.storage?.provider || 'local'),
     contentType: String(asset.contentType || 'application/octet-stream'),
     byteSize: Number(asset.byteSize || 0),
