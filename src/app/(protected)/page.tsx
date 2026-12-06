@@ -1,11 +1,46 @@
 'use client';
 
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import Link from 'next/link';
 import { DEFAULT_PREFERENCES, readPreferences, savePreferences, type SavedProject } from '@/lib/client-storage';
 
 type Voice = { voice_id: string; name: string; labels?: Record<string, string> };
 type Reel = SavedProject;
+type GenerationPayload = { topic: string; voiceId: string; audience: string; tone: string };
+type PendingGeneration = { idempotencyKey: string; payload: GenerationPayload };
+
+function pendingGenerationStorageKey() {
+  const userId = document.querySelector<HTMLElement>('.app-shell')?.dataset.userId || 'unknown-user';
+  return `reelstudio.pending-generation.v1:${userId}`;
+}
+
+function readPendingGeneration(): PendingGeneration | null {
+  try {
+    const raw = sessionStorage.getItem(pendingGenerationStorageKey());
+    if (!raw) return null;
+    const value = JSON.parse(raw) as Partial<PendingGeneration>;
+    const payload = value.payload;
+    if (typeof value.idempotencyKey !== 'string' || value.idempotencyKey.length < 16 || value.idempotencyKey.length > 128
+      || !payload || typeof payload.topic !== 'string' || typeof payload.voiceId !== 'string'
+      || typeof payload.audience !== 'string' || typeof payload.tone !== 'string') {
+      sessionStorage.removeItem(pendingGenerationStorageKey());
+      return null;
+    }
+    return { idempotencyKey: value.idempotencyKey, payload };
+  } catch {
+    return null;
+  }
+}
+
+function writePendingGeneration(value: PendingGeneration | null) {
+  try {
+    const key = pendingGenerationStorageKey();
+    if (value) sessionStorage.setItem(key, JSON.stringify(value));
+    else sessionStorage.removeItem(key);
+  } catch {
+    // The in-memory ref still protects retries until this page is closed.
+  }
+}
 
 function SolarIllustration() {
   return (
@@ -42,13 +77,28 @@ export default function Home() {
   const [tone, setTone] = useState(DEFAULT_PREFERENCES.tone);
   const [status, setStatus] = useState('Loading available voices…');
   const [busy, setBusy] = useState(false);
+  const [retryingSameGeneration, setRetryingSameGeneration] = useState(false);
   const [reel, setReel] = useState<Reel | null>(null);
   const [error, setError] = useState('');
+  const pendingGenerationRef = useRef<PendingGeneration | null>(null);
 
   useEffect(() => {
+    const pending = readPendingGeneration();
+    if (pending) {
+      pendingGenerationRef.current = pending;
+      setRetryingSameGeneration(true);
+      setTopic(pending.payload.topic);
+      setAudience(pending.payload.audience);
+      setTone(pending.payload.tone);
+      setVoiceId(pending.payload.voiceId);
+      setStatus('A previous request may still be running. Retrying will reuse the same generation.');
+    }
+
     const preferences = readPreferences();
-    setAudience(preferences.audience);
-    setTone(preferences.tone);
+    if (!pending) {
+      setAudience(preferences.audience);
+      setTone(preferences.tone);
+    }
 
     fetch('/api/voices').then(async (response) => {
       const data = await response.json();
@@ -58,9 +108,13 @@ export default function Home() {
       const preferred = allVoices.find((voice) => voice.voice_id === preferences.defaultVoiceId);
       const recommended = allVoices.find((voice) => /india|indian/i.test(voice.name + ' ' + Object.values(voice.labels || {}).join(' ')));
       const selected = preferred || recommended || allVoices[0];
-      setVoiceId(selected?.voice_id || '');
-      setStatus(selected ? 'Suggested Indian voice selected.' : 'Choose a voice from your available ElevenLabs voices.');
-    }).catch((cause: Error) => setStatus(cause.message));
+      if (!pending) setVoiceId(selected?.voice_id || '');
+      setStatus(pending
+        ? 'A previous request may still be running. Retrying will reuse the same generation.'
+        : selected ? 'Suggested Indian voice selected.' : 'Choose a voice from your available ElevenLabs voices.');
+    }).catch((cause: Error) => {
+      if (!pending) setStatus(cause.message);
+    });
   }, []);
 
   function handleVoiceChange(nextVoiceId: string) {
@@ -75,20 +129,76 @@ export default function Home() {
     setError('');
     setReel(null);
     setStatus('Creating your Reel. This can take a few minutes…');
+
+    let pending = pendingGenerationRef.current || readPendingGeneration();
+    if (!pending) {
+      pending = {
+        idempotencyKey: crypto.randomUUID(),
+        payload: { topic: topic.trim(), voiceId, audience, tone },
+      };
+      pendingGenerationRef.current = pending;
+      writePendingGeneration(pending);
+    }
+
+    const keepForSameAttempt = () => {
+      pendingGenerationRef.current = pending;
+      writePendingGeneration(pending);
+      setRetryingSameGeneration(true);
+    };
+    const clearAttempt = () => {
+      pendingGenerationRef.current = null;
+      writePendingGeneration(null);
+      setRetryingSameGeneration(false);
+    };
+
     try {
-      const response = await fetch('/api/generate', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', 'Idempotency-Key': crypto.randomUUID() },
-        body: JSON.stringify({ topic, voiceId, audience, tone }),
-      });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.message || data.error || 'Reel generation failed.');
+      let response: Response;
+      try {
+        response = await fetch('/api/generate', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'Idempotency-Key': pending.idempotencyKey },
+          body: JSON.stringify(pending.payload),
+        });
+      } catch {
+        keepForSameAttempt();
+        setError('We lost the connection before confirming the result. Retry to check the same generation; this will not create a second job.');
+        setStatus('Generation result is unconfirmed.');
+        return;
+      }
+
+      let data: Record<string, any>;
+      try {
+        data = await response.json() as Record<string, any>;
+      } catch {
+        keepForSameAttempt();
+        setError('We could not read the server response. Retry to check the same generation; this will not create a second job.');
+        setStatus('Generation result is unconfirmed.');
+        return;
+      }
+
+      if (!response.ok) {
+        const existingRequest = response.status === 409 && data.error === 'GENERATION_ALREADY_EXISTS';
+        if (existingRequest && data.status !== 'failed' && data.status !== 'cancelled') {
+          keepForSameAttempt();
+          setError('This generation already exists. Retry this same request to check for its completed result.');
+          setStatus(`Existing generation status: ${data.status || 'unknown'}.`);
+        } else {
+          clearAttempt();
+          setError(existingRequest && data.status === 'failed'
+            ? 'The previous generation failed. Submit again to start a new generation.'
+            : data.message || data.error || 'Reel generation failed.');
+          setStatus('Generation stopped.');
+        }
+        return;
+      }
+
+      clearAttempt();
       setReel(data as Reel);
       setStatus('Your Reel is ready to review.');
-    } catch (cause) {
-      const message = cause instanceof Error ? cause.message : 'Something went wrong.';
-      setError(message);
-      setStatus('Generation stopped.');
+    } catch {
+      keepForSameAttempt();
+      setError('We could not confirm the generation result. Retry to check the same request.');
+      setStatus('Generation result is unconfirmed.');
     } finally {
       setBusy(false);
     }
@@ -115,6 +225,7 @@ export default function Home() {
               id="topic"
               value={topic}
               onChange={(event) => setTopic(event.target.value)}
+              disabled={busy || retryingSameGeneration}
               maxLength={800}
               required
               placeholder="For example, how do solar panels work?"
@@ -123,7 +234,7 @@ export default function Home() {
             <div className="settings-row">
               <div className="field-group voice-field">
                 <label htmlFor="voice">Narration voice</label>
-                <select id="voice" value={voiceId} onChange={(event) => handleVoiceChange(event.target.value)} disabled={!voices.length}>
+                <select id="voice" value={voiceId} onChange={(event) => handleVoiceChange(event.target.value)} disabled={!voices.length || busy || retryingSameGeneration}>
                   <option value="">Select a voice</option>
                   {voices.map((voice) => (
                     <option key={voice.voice_id} value={voice.voice_id}>
@@ -142,11 +253,11 @@ export default function Home() {
 
             <div className="generation-note">
               <span className="note-icon" aria-hidden="true">i</span>
-              <span>We check the script length before generating the voiceover.</span>
+              <span>{retryingSameGeneration ? 'Retrying uses the original prompt and request key to avoid duplicate generation.' : 'We check the script length before generating the voiceover.'}</span>
             </div>
 
-            <button className="generate-button" type="submit" disabled={busy || !voiceId || topic.trim().length < 4}>
-              <span>{busy ? 'Creating your Reel…' : 'Generate Reel'}</span>
+            <button className="generate-button" type="submit" disabled={busy || (!retryingSameGeneration && (!voiceId || topic.trim().length < 4))}>
+              <span>{busy ? 'Creating your Reel…' : retryingSameGeneration ? 'Retry same generation' : 'Generate Reel'}</span>
               {busy ? <span className="spinner" aria-hidden="true" /> : <span aria-hidden="true">↑</span>}
             </button>
             <p className="voice-status" role="status" aria-live="polite">{status}</p>

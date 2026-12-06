@@ -45,6 +45,7 @@ export async function ensureReelIndexes() {
       const db = await getMongoDb();
       await Promise.all([
         db.collection('reels').createIndex({ workspaceId: 1, createdAt: -1 }),
+        db.collection('reels').createIndex({ workspaceId: 1, createdAt: -1, _id: -1 }),
         db.collection('reels').createIndex({ workspaceId: 1, updatedAt: -1, _id: -1 }),
         db.collection('reels').createIndex({ workspaceId: 1, status: 1, updatedAt: -1, _id: -1 }),
         db.collection('reels').createIndex(
@@ -628,23 +629,24 @@ export async function createWorkspaceReelDraft(input: ReelDraftInput) {
   return serializeDraftSummary(reel);
 }
 
-type ReelCursor = { updatedAt: Date; id: ObjectId };
+type ReelCursor = { date: Date; id: ObjectId };
 
-function decodeReelCursor(value: string): ReelCursor {
+function decodeReelCursor(value: string, dateField: 'createdAt' | 'updatedAt' = 'updatedAt'): ReelCursor {
   if (!/^[A-Za-z0-9_-]{1,512}$/.test(value)) throw new Error('Invalid cursor.');
   try {
     const decoded = JSON.parse(Buffer.from(value, 'base64url').toString('utf8')) as Record<string, unknown>;
-    const updatedAt = new Date(String(decoded.updatedAt || ''));
+    const date = new Date(String(decoded[dateField] || ''));
     const id = String(decoded.id || '');
-    if (Number.isNaN(updatedAt.getTime()) || !ObjectId.isValid(id)) throw new Error('Invalid cursor.');
-    return { updatedAt, id: new ObjectId(id) };
+    if (Number.isNaN(date.getTime()) || !ObjectId.isValid(id)) throw new Error('Invalid cursor.');
+    return { date, id: new ObjectId(id) };
   } catch {
     throw new Error('Invalid cursor.');
   }
 }
 
-function encodeReelCursor(reel: Record<string, any>) {
-  return Buffer.from(JSON.stringify({ updatedAt: reel.updatedAt.toISOString(), id: String(reel._id) })).toString('base64url');
+function encodeReelCursor(reel: Record<string, any>, dateField: 'createdAt' | 'updatedAt' = 'updatedAt') {
+  const date = reel[dateField] instanceof Date ? reel[dateField] : new Date(reel[dateField]);
+  return Buffer.from(JSON.stringify({ [dateField]: date.toISOString(), id: String(reel._id) })).toString('base64url');
 }
 
 function serializeDraftSummary(reel: Record<string, any>) {
@@ -678,10 +680,10 @@ export async function listWorkspaceReelPage(input: {
     status: input.status ? input.status : { $ne: 'archived' },
   };
   if (input.cursor) {
-    const cursor = decodeReelCursor(input.cursor);
+    const cursor = decodeReelCursor(input.cursor, 'updatedAt');
     query.$or = [
-      { updatedAt: { $lt: cursor.updatedAt } },
-      { updatedAt: cursor.updatedAt, _id: { $lt: cursor.id } },
+      { updatedAt: { $lt: cursor.date } },
+      { updatedAt: cursor.date, _id: { $lt: cursor.id } },
     ];
   }
   const found = await db.collection('reels').find(query)
@@ -895,16 +897,30 @@ function serializeReel(reel: Record<string, any>, revision: Record<string, any> 
   };
 }
 
-export async function listWorkspaceReels(workspaceIdValue: string) {
+export async function listWorkspaceReels(workspaceIdValue: string, options: { limit: number; cursor?: string | null }) {
   await ensureReelIndexes();
   const db = await getMongoDb();
   const workspaceId = toObjectId(workspaceIdValue);
-  const reels = await db.collection('reels').find({ workspaceId, status: { $ne: 'archived' } })
-    .sort({ createdAt: -1 })
-    .limit(100)
-    .toArray();
+  const filter: Record<string, any> = { workspaceId, status: { $ne: 'archived' } };
+  if (options.cursor) {
+    const cursor = decodeReelCursor(options.cursor, 'createdAt');
+    filter.$or = [
+      { createdAt: { $lt: cursor.date } },
+      { createdAt: cursor.date, _id: { $lt: cursor.id } },
+    ];
+  }
+  const [found, totalCount] = await Promise.all([
+    db.collection('reels').find(filter)
+      .sort({ createdAt: -1, _id: -1 })
+      .limit(options.limit + 1)
+      .toArray(),
+    db.collection('reels').countDocuments({ workspaceId, status: { $ne: 'archived' } }),
+  ]);
+  const hasMore = found.length > options.limit;
+  const reels = found.slice(0, options.limit);
+  const nextCursor = hasMore && reels.length ? encodeReelCursor(reels[reels.length - 1], 'createdAt') : null;
+  if (!reels.length) return { reels: [], nextCursor: null, totalCount };
 
-  if (!reels.length) return [];
   const reelIds = reels.map((reel) => reel._id);
   const revisionIds = reels.map((reel) => reel.currentRevisionId).filter(Boolean);
   const jobIds = reels.map((reel) => reel.currentJobId).filter(Boolean);
@@ -921,12 +937,16 @@ export async function listWorkspaceReels(workspaceIdValue: string) {
   }
   const jobById = new Map(jobs.map((job) => [String(job._id), job]));
 
-  return reels.map((reel) => serializeReel(
-    reel,
-    reel.currentRevisionId ? revisionById.get(String(reel.currentRevisionId)) || null : null,
-    assetsByReel.get(String(reel._id)) || [],
-    reel.currentJobId ? jobById.get(String(reel.currentJobId)) || null : null,
-  ));
+  return {
+    reels: reels.map((reel) => serializeReel(
+      reel,
+      reel.currentRevisionId ? revisionById.get(String(reel.currentRevisionId)) || null : null,
+      assetsByReel.get(String(reel._id)) || [],
+      reel.currentJobId ? jobById.get(String(reel.currentJobId)) || null : null,
+    )),
+    nextCursor,
+    totalCount,
+  };
 }
 
 export async function getWorkspaceReel(workspaceIdValue: string, reelIdValue: string) {

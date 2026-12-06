@@ -8,6 +8,9 @@ export default function ProjectsPage() {
   const [projects, setProjects] = useState<SavedProject[]>([]);
   const [query, setQuery] = useState('');
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [totalCount, setTotalCount] = useState(0);
   const [error, setError] = useState('');
 
   useEffect(() => {
@@ -27,7 +30,7 @@ export default function ProjectsPage() {
           if (importResponse.ok) removeProjects(localProjects.map((project) => project.id));
         }
 
-        const response = await fetch('/api/reels', { cache: 'no-store' });
+        const response = await fetch('/api/reels?limit=50', { cache: 'no-store' });
         const data = await response.json();
         if (!response.ok) throw new Error(data.message || data.error || 'Could not load workspace Reels.');
         const workspaceProjects = data.reels as SavedProject[];
@@ -37,7 +40,11 @@ export default function ProjectsPage() {
           ...workspaceProjects,
           ...remainingLocal.filter((project) => !workspaceIds.has(project.id)),
         ];
-        if (!cancelled) setProjects(combined);
+        if (!cancelled) {
+          setProjects(combined);
+          setNextCursor(typeof data.nextCursor === 'string' ? data.nextCursor : null);
+          setTotalCount(Number.isFinite(data.totalCount) ? data.totalCount : workspaceProjects.length);
+        }
       } catch (cause) {
         if (!cancelled) {
           setError(cause instanceof Error ? cause.message : 'Could not load workspace Reels.');
@@ -52,10 +59,34 @@ export default function ProjectsPage() {
     return () => { cancelled = true; };
   }, []);
 
+  async function loadOlderReels() {
+    if (!nextCursor || loadingMore) return;
+    setLoadingMore(true);
+    setError('');
+    try {
+      const params = new URLSearchParams({ limit: '50', cursor: nextCursor });
+      const response = await fetch(`/api/reels?${params.toString()}`, { cache: 'no-store' });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.message || data.error || 'Could not load older Reels.');
+      const olderProjects = data.reels as SavedProject[];
+      setProjects((current) => {
+        const existingIds = new Set(current.map((project) => project.id));
+        return [...current, ...olderProjects.filter((project) => !existingIds.has(project.id))];
+      });
+      setNextCursor(typeof data.nextCursor === 'string' ? data.nextCursor : null);
+      setTotalCount(Number.isFinite(data.totalCount) ? data.totalCount : totalCount);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Could not load older Reels.');
+    } finally {
+      setLoadingMore(false);
+    }
+  }
+
   const filteredProjects = useMemo(() => {
     const normalized = query.trim().toLowerCase();
     return projects.filter((project) => !normalized || (project.title + ' ' + project.topic).toLowerCase().includes(normalized));
   }, [projects, query]);
+  const displayTotal = Math.max(totalCount, projects.length);
 
   return (
     <>
@@ -71,7 +102,7 @@ export default function ProjectsPage() {
       {error && <div className="error-box" role="alert">{error}</div>}
 
       <div className="page-toolbar">
-        <div className="count-label"><strong>{projects.length}</strong> {projects.length === 1 ? 'Reel' : 'Reels'} <span>Saved in this workspace</span></div>
+        <div className="count-label"><strong>{displayTotal}</strong> {displayTotal === 1 ? 'Reel' : 'Reels'} <span>{projects.length < displayTotal ? `${projects.length} loaded · Saved in this workspace` : 'Saved in this workspace'}</span></div>
         <label className="search-box">
           <span className="sr-only">Search projects</span>
           <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.2" /><path d="m15.5 15.5 4.2 4.2" /></svg>
@@ -112,6 +143,15 @@ export default function ProjectsPage() {
           <p>{projects.length ? 'Try another topic or clear your search.' : 'Generated Reels will be saved here for your workspace.'}</p>
           {projects.length ? <button className="secondary-button" type="button" onClick={() => setQuery('')}>Clear search</button> : <Link className="primary-link" href="/">Create your first Reel <span aria-hidden="true">↑</span></Link>}
         </section>
+      )}
+
+      {nextCursor && !loading && (
+        <div className="load-more-row">
+          <button className="secondary-button" type="button" onClick={loadOlderReels} disabled={loadingMore}>
+            {loadingMore ? 'Loading older Reels…' : 'Load older Reels'}
+          </button>
+          <span>{projects.length} of {displayTotal} loaded</span>
+        </div>
       )}
 
       <p className="storage-note"><span aria-hidden="true">i</span> Workspace Reel details, revisions, jobs, and media reports are stored in MongoDB. Media files remain in private local storage until R2 is added.</p>

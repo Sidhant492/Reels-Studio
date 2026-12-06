@@ -272,7 +272,7 @@ A generation job moves through queued, planning, preflight, synthesizing, aligni
 5. After preflight passes, call ElevenLabs once for that job. If actual voice duration is outside 60–90 seconds, store the returned audio when available, fail with TTS_DURATION_OUT_OF_RANGE, and do not automatically call ElevenLabs again.
 6. Inngest retries transient failures at a completed-stage boundary. A client must create a new job explicitly to request another TTS generation.
 
-The Idempotency-Key is scoped to the workspace and stored with the job. It prevents double-clicks and network retries from creating duplicate jobs.
+The Idempotency-Key is scoped to the workspace and stored with the job. It prevents double-clicks and network retries from creating duplicate jobs. The generation page temporarily stores the key and its request payload in the current browser tab’s session storage. If the network fails or the response cannot be read, retry sends that same key and payload. A confirmed result or failure clears it; a new generation gets a fresh key.
 
 ## 8. Validation and limits
 
@@ -321,7 +321,7 @@ These endpoints are the current internal prototype surface. The initial `/api/v1
 | Method and path | Purpose |
 |---|---|
 | POST `/api/generate` | Create a workspace Reel and generation job, run the pipeline, and return the saved Reel |
-| GET `/api/reels` | List the caller’s workspace Reels |
+| GET `/api/reels?limit=50&cursor=...` | Return one workspace-scoped page of Reels, a continuation cursor, and total count; archived Reels are excluded |
 | GET `/api/reels/:reelId` | Read the Reel’s current revision, media metadata reports, and available media URLs |
 | POST `/api/reels/import` | Import account-scoped browser-saved Reels into MongoDB once |
 | GET `/api/jobs/:jobId` | Read persisted job status, stages, preflight, usage, and sanitized error |
@@ -334,6 +334,8 @@ These endpoints are the current internal prototype surface. The initial `/api/v1
 The create page sends an `Idempotency-Key`. Repeating a successful key returns the existing Reel; repeating a key while its job is queued/running returns 409 with the job ID. A failed generation is stored with a failed job and Reel status; users need a new key to request another run.
 
 The current pipeline is synchronous and capped by the route runtime. Job records are persistent and observable, but they are not yet dispatched to Inngest. Media metadata is in MongoDB; media bytes are local to the app host until R2 is connected.
+
+The Projects page requests 50 Reels at a time and provides a “Load older Reels” control while more results exist. Cursor ordering uses `createdAt` plus the MongoDB `_id` tie-breaker so adjacent pages do not skip records with matching timestamps.
 
 
 Generated Reels remain in needs_review until an owner or reviewer approves them. Requesting changes stores the reviewer comment and returns the Reel to draft.

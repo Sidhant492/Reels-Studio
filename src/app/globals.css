@@ -505,6 +505,8 @@ button, a, select { -webkit-tap-highlight-color: transparent; }
 .voice-note > span { margin-top: 1px; }
 .voice-note p { margin: 0; font-size: 11px; line-height: 1.55; }
 .loading-state { padding: 36px; color: var(--muted); text-align: center; font-size: 12px; }
+.load-more-row { display: flex; flex-direction: column; align-items: center; gap: 8px; margin: 22px 0 8px; }
+.load-more-row span { color: var(--muted); font-size: 11px; }
 
 .settings-layout { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(270px, .8fr); align-items: start; gap: 18px; }
 .settings-main, .settings-aside { display: grid; gap: 16px; }
