@@ -7,7 +7,7 @@ import { DEFAULT_PREFERENCES, readPreferences, savePreferences, type SavedProjec
 type Voice = { voice_id: string; name: string; labels?: Record<string, string> };
 type Reel = SavedProject;
 type GenerationPayload = { topic: string; voiceId: string; audience: string; tone: string };
-type PendingGeneration = { idempotencyKey: string; payload: GenerationPayload };
+type PendingGeneration = { idempotencyKey: string; payload: GenerationPayload; jobId?: string };
 
 function pendingGenerationStorageKey() {
   const userId = document.querySelector<HTMLElement>('.app-shell')?.dataset.userId || 'unknown-user';
@@ -20,13 +20,15 @@ function readPendingGeneration(): PendingGeneration | null {
     if (!raw) return null;
     const value = JSON.parse(raw) as Partial<PendingGeneration>;
     const payload = value.payload;
+    const jobId = value.jobId;
     if (typeof value.idempotencyKey !== 'string' || value.idempotencyKey.length < 16 || value.idempotencyKey.length > 128
       || !payload || typeof payload.topic !== 'string' || typeof payload.voiceId !== 'string'
-      || typeof payload.audience !== 'string' || typeof payload.tone !== 'string') {
+      || typeof payload.audience !== 'string' || typeof payload.tone !== 'string'
+      || (jobId !== undefined && (typeof jobId !== 'string' || !/^[0-9a-f]{24}$/i.test(jobId)))) {
       sessionStorage.removeItem(pendingGenerationStorageKey());
       return null;
     }
-    return { idempotencyKey: value.idempotencyKey, payload };
+    return { idempotencyKey: value.idempotencyKey, payload, ...(jobId ? { jobId } : {}) };
   } catch {
     return null;
   }
@@ -78,6 +80,7 @@ export default function Home() {
   const [status, setStatus] = useState('Loading available voices…');
   const [busy, setBusy] = useState(false);
   const [retryingSameGeneration, setRetryingSameGeneration] = useState(false);
+  const [pendingJobId, setPendingJobId] = useState<string | null>(null);
   const [reel, setReel] = useState<Reel | null>(null);
   const [error, setError] = useState('');
   const pendingGenerationRef = useRef<PendingGeneration | null>(null);
@@ -87,6 +90,7 @@ export default function Home() {
     if (pending) {
       pendingGenerationRef.current = pending;
       setRetryingSameGeneration(true);
+      setPendingJobId(pending.jobId || null);
       setTopic(pending.payload.topic);
       setAudience(pending.payload.audience);
       setTone(pending.payload.tone);
@@ -117,6 +121,77 @@ export default function Home() {
     });
   }, []);
 
+  useEffect(() => {
+    if (!retryingSameGeneration || !pendingJobId) return;
+
+    const jobId = pendingJobId;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const isCurrentJob = () => pendingGenerationRef.current?.jobId === jobId;
+    const clearPendingAttempt = () => {
+      if (!isCurrentJob()) return;
+      pendingGenerationRef.current = null;
+      writePendingGeneration(null);
+      setPendingJobId(null);
+      setRetryingSameGeneration(false);
+    };
+    const scheduleCheck = () => {
+      timer = setTimeout(() => void checkJob(), 15_000);
+    };
+
+    async function checkJob() {
+      try {
+        const response = await fetch(`/api/jobs/${encodeURIComponent(jobId)}`, { cache: 'no-store' });
+        const data = await response.json() as { job?: { status?: string; reelId?: string }; message?: string };
+        if (cancelled || !isCurrentJob()) return;
+
+        if (response.status === 404) {
+          clearPendingAttempt();
+          setError('The previous generation could not be found. Submit again to start a new generation.');
+          setStatus('Previous generation is unavailable.');
+          return;
+        }
+        if (!response.ok || !data.job) throw new Error(data.message || 'Could not check generation status.');
+
+        const job = data.job;
+        if (job.status === 'succeeded' && job.reelId) {
+          const reelResponse = await fetch(`/api/reels/${encodeURIComponent(job.reelId)}`, { cache: 'no-store' });
+          const reelData = await reelResponse.json() as { reel?: Reel };
+          if (cancelled || !isCurrentJob()) return;
+          if (!reelResponse.ok || !reelData.reel) {
+            scheduleCheck();
+            return;
+          }
+
+          clearPendingAttempt();
+          setReel(reelData.reel);
+          setError('');
+          setStatus('Your Reel is ready to review.');
+          return;
+        }
+
+        if (job.status === 'failed' || job.status === 'cancelled') {
+          clearPendingAttempt();
+          setError(`The previous generation ${job.status}. Submit again to start a new generation.`);
+          setStatus('Generation stopped. You can start a new Reel.');
+          return;
+        }
+
+        setStatus(`Checking existing generation (${job.status || 'in progress'})…`);
+        scheduleCheck();
+      } catch {
+        if (!cancelled) scheduleCheck();
+      }
+    }
+
+    setStatus('Checking the previous generation status…');
+    void checkJob();
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, [pendingJobId, retryingSameGeneration]);
+
   function handleVoiceChange(nextVoiceId: string) {
     setVoiceId(nextVoiceId);
     const preferences = readPreferences();
@@ -140,14 +215,19 @@ export default function Home() {
       writePendingGeneration(pending);
     }
 
-    const keepForSameAttempt = () => {
-      pendingGenerationRef.current = pending;
-      writePendingGeneration(pending);
+    const keepForSameAttempt = (jobId?: string) => {
+      if (!pending) return;
+      const next = jobId ? { ...pending, jobId } : pending;
+      pending = next;
+      pendingGenerationRef.current = next;
+      writePendingGeneration(next);
+      setPendingJobId(next.jobId || null);
       setRetryingSameGeneration(true);
     };
     const clearAttempt = () => {
       pendingGenerationRef.current = null;
       writePendingGeneration(null);
+      setPendingJobId(null);
       setRetryingSameGeneration(false);
     };
 
@@ -179,8 +259,8 @@ export default function Home() {
       if (!response.ok) {
         const existingRequest = response.status === 409 && data.error === 'GENERATION_ALREADY_EXISTS';
         if (existingRequest && data.status !== 'failed' && data.status !== 'cancelled') {
-          keepForSameAttempt();
-          setError('This generation already exists. Retry this same request to check for its completed result.');
+          keepForSameAttempt(typeof data.jobId === 'string' ? data.jobId : undefined);
+          setError('This generation already exists. We’re checking its status and will show the Reel when it is ready.');
           setStatus(`Existing generation status: ${data.status || 'unknown'}.`);
         } else {
           clearAttempt();

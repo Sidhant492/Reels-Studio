@@ -604,6 +604,7 @@ export async function failGeneration(input: {
   jobId: string;
   step: GenerationStep | null;
   error: unknown;
+  expectedStatuses?: string[];
 }) {
   const db = await getMongoDb();
   const workspaceId = toObjectId(input.workspaceId);
@@ -624,17 +625,18 @@ export async function failGeneration(input: {
     set['steps.$[step].status'] = 'failed';
     set['steps.$[step].completedAt'] = now;
   }
-  await Promise.all([
-    db.collection('generation_jobs').updateOne(
-      { _id: toObjectId(input.jobId), workspaceId },
-      { $set: set },
-      input.step ? { arrayFilters: [{ 'step.name': input.step }] } : {},
-    ),
-    db.collection('reels').updateOne(
-      { _id: toObjectId(input.reelId), workspaceId },
-      { $set: { status: 'failed', updatedAt: now } },
-    ),
-  ]);
+  const jobFilter: Record<string, unknown> = { _id: toObjectId(input.jobId), workspaceId };
+  if (input.expectedStatuses) jobFilter.status = { $in: input.expectedStatuses };
+  const jobUpdate = await db.collection('generation_jobs').updateOne(
+    jobFilter,
+    { $set: set },
+    input.step ? { arrayFilters: [{ 'step.name': input.step }] } : {},
+  );
+  if (input.expectedStatuses && !jobUpdate.modifiedCount) return;
+  await db.collection('reels').updateOne(
+    { _id: toObjectId(input.reelId), workspaceId },
+    { $set: { status: 'failed', updatedAt: now } },
+  );
 }
 
 export async function importLegacyReels(input: {
@@ -1203,7 +1205,8 @@ export async function getWorkspaceGenerationJob(workspaceIdValue: string, jobIdV
   if (!job) return null;
 
   const staleAfterMs = 15 * 60 * 1000;
-  if (job.status === 'running' && Date.now() - new Date(job.updatedAt).getTime() > staleAfterMs) {
+  const activeStatuses = ['queued', 'running'];
+  if (activeStatuses.includes(String(job.status)) && Date.now() - new Date(job.updatedAt).getTime() > staleAfterMs) {
     const currentStep = job.currentStep;
     const stepName = GENERATION_STEPS.find((step) => currentStep === step) || null;
     await failGeneration({
@@ -1211,7 +1214,8 @@ export async function getWorkspaceGenerationJob(workspaceIdValue: string, jobIdV
       reelId: String(job.reelId),
       jobId: jobIdValue,
       step: stepName,
-      error: new Error('Generation was interrupted before the render completed.'),
+      error: new Error('Generation was interrupted before completion.'),
+      expectedStatuses: activeStatuses,
     });
     job = await db.collection('generation_jobs').findOne({ _id: jobId, workspaceId });
     if (!job) return null;
