@@ -40,6 +40,8 @@ export type SavedProject = {
   title: string;
   script: string;
   topic: string;
+  audience?: string;
+  tone?: string;
   scenes: SavedScene[];
   durationSeconds: number;
   audioUrl: string;
@@ -50,6 +52,7 @@ export type SavedProject = {
   jobId?: string | null;
   mediaAssets?: SavedMediaAsset[];
   review?: SavedRevisionReview | null;
+  latestChangeRequest?: string | null;
 };
 
 export const DEFAULT_PREFERENCES: UserPreferences = {

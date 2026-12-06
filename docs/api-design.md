@@ -327,6 +327,7 @@ These endpoints are the current internal prototype surface. The initial `/api/v1
 | GET `/api/jobs/:jobId` | Read persisted job status, stages, preflight, usage, and sanitized error |
 | GET `/api/media/:mediaId?kind=audio|video` | Stream an authorized workspace media file with byte-range support |
 | POST /api/reels/:reelId/revisions/:revisionId/review | Save an owner/reviewer approval or change request and comment |
+| POST `/api/reels/:reelId/regenerate` | Create a new Reel revision from an updated prompt and the saved reviewer feedback |
 | GET `/api/v1/voices` | Return enabled, approved environment-configured workspace voices without provider requests |
 | GET, POST `/api/v1/reels` | List paginated workspace Reels or create an ungenerated 9:16 draft |
 | GET, PATCH `/api/v1/reels/:reelId` | Read a Reel with revision summaries or edit an unrevised draft |
@@ -339,3 +340,5 @@ The Projects page requests 50 Reels at a time and provides a “Load older Reels
 
 
 Generated Reels remain in needs_review until an owner or reviewer approves them. Requesting changes stores the reviewer comment and returns the Reel to draft.
+
+When changes are requested, an owner or editor can submit an updated prompt to `/api/reels/:reelId/regenerate` with an `Idempotency-Key`. The server includes the stored reviewer comment in Gemini’s revision instructions and creates a new numbered revision on the same Reel. Previous revisions and media remain in history. Retrying an uncertain request with the same key reuses the same generation job.

@@ -26,6 +26,7 @@ type ReelGenerationInput = {
   tone: string;
   voiceId: string;
   voiceSelection: string;
+  revisionInstructions?: string;
   userId: string;
   workspaceId: string;
   reelId: string;
@@ -84,7 +85,7 @@ export async function generateReel(input: ReelGenerationInput) {
     const configuredWordsPerMinute = Number(process.env.ELEVENLABS_ESTIMATED_WORDS_PER_MINUTE || 141);
 
     await beginStep('planning');
-    const plan = await createReelPlan(input.topic, input.audience, input.tone, configuredWordsPerMinute);
+    const plan = await createReelPlan(input.topic, input.audience, input.tone, configuredWordsPerMinute, input.revisionInstructions);
     await finishStep('planning');
 
     await beginStep('preflight');
@@ -100,6 +101,7 @@ export async function generateReel(input: ReelGenerationInput) {
       voiceSelection: input.voiceSelection,
       providerVoiceId: input.voiceId,
       modelId: process.env.ELEVENLABS_MODEL_ID || 'eleven_multilingual_v2',
+      revisionInstructions: input.revisionInstructions,
     });
     await finishStep('preflight');
 

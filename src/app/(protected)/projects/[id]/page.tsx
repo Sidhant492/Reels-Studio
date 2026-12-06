@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useParams } from 'next/navigation';
 import { readProjects, type SavedProject } from '@/lib/client-storage';
 
@@ -22,6 +22,39 @@ function formattedDate(date: string) {
   return Number.isNaN(value.getTime()) ? 'Date unavailable' : new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium' }).format(value);
 }
 
+type PendingRevisionRequest = { idempotencyKey: string; topic: string };
+
+function revisionRequestStorageKey(reelId: string) {
+  const userId = document.querySelector<HTMLElement>('.app-shell')?.dataset.userId || 'unknown-user';
+  return `reelstudio.pending-revision.v1:${userId}:${reelId}`;
+}
+
+function readPendingRevisionRequest(reelId: string): PendingRevisionRequest | null {
+  try {
+    const raw = sessionStorage.getItem(revisionRequestStorageKey(reelId));
+    if (!raw) return null;
+    const value = JSON.parse(raw) as Partial<PendingRevisionRequest>;
+    if (typeof value.idempotencyKey !== 'string' || value.idempotencyKey.length < 16 || value.idempotencyKey.length > 128
+      || typeof value.topic !== 'string' || value.topic.length < 4 || value.topic.length > 800) {
+      sessionStorage.removeItem(revisionRequestStorageKey(reelId));
+      return null;
+    }
+    return { idempotencyKey: value.idempotencyKey, topic: value.topic };
+  } catch {
+    return null;
+  }
+}
+
+function writePendingRevisionRequest(reelId: string, value: PendingRevisionRequest | null) {
+  try {
+    const key = revisionRequestStorageKey(reelId);
+    if (value) sessionStorage.setItem(key, JSON.stringify(value));
+    else sessionStorage.removeItem(key);
+  } catch {
+    // The in-memory ref still protects retries until this page is closed.
+  }
+}
+
 export default function ProjectReviewPage() {
   const params = useParams<{ id: string }>();
   const [project, setProject] = useState<SavedProject | null>(null);
@@ -32,10 +65,20 @@ export default function ProjectReviewPage() {
   const [reviewBusy, setReviewBusy] = useState(false);
   const [reviewError, setReviewError] = useState('');
   const [reviewMessage, setReviewMessage] = useState('');
+  const [revisionTopic, setRevisionTopic] = useState('');
+  const [revisionBusy, setRevisionBusy] = useState(false);
+  const [revisionPending, setRevisionPending] = useState(false);
+  const [revisionError, setRevisionError] = useState('');
+  const [revisionMessage, setRevisionMessage] = useState('');
+  const pendingRevisionRef = useRef<PendingRevisionRequest | null>(null);
   const isSample = params.id === 'sample';
 
   useEffect(() => {
     let cancelled = false;
+    pendingRevisionRef.current = null;
+    setRevisionPending(false);
+    setRevisionError('');
+    setRevisionMessage('');
 
     async function loadProject() {
       setRole(document.querySelector<HTMLElement>('.app-shell')?.dataset.role || '');
@@ -51,11 +94,30 @@ export default function ProjectReviewPage() {
         const response = await fetch('/api/reels/' + encodeURIComponent(params.id), { cache: 'no-store' });
         const data = await response.json();
         if (!response.ok) throw new Error(data.message || data.error || 'Reel not found.');
-        if (!cancelled) setProject(data.reel as SavedProject);
+        if (!cancelled) {
+          const loadedProject = data.reel as SavedProject;
+          const pendingRevision = readPendingRevisionRequest(params.id);
+          setProject(loadedProject);
+          if (pendingRevision) {
+            pendingRevisionRef.current = pendingRevision;
+            setRevisionTopic(pendingRevision.topic);
+            setRevisionPending(true);
+          } else {
+            setRevisionTopic(loadedProject.topic);
+          }
+        }
       } catch (cause) {
         const localProject = readProjects().find((item) => item.id === params.id);
         if (!cancelled) {
           setProject(localProject || null);
+          const pendingRevision = readPendingRevisionRequest(params.id);
+          if (pendingRevision) {
+            pendingRevisionRef.current = pendingRevision;
+            setRevisionTopic(pendingRevision.topic);
+            setRevisionPending(true);
+          } else {
+            setRevisionTopic(localProject?.topic || '');
+          }
           setError(cause instanceof Error ? cause.message : 'Could not load this Reel.');
         }
       } finally {
@@ -68,13 +130,23 @@ export default function ProjectReviewPage() {
   }, [params.id]);
 
   const canReview = role === 'owner' || role === 'reviewer';
+  const canGenerateRevision = role === 'owner' || role === 'editor';
   const reviewStatus = project?.review?.status || 'pending';
   const reviewable = project ? ['needs_review', 'ready'].includes(project.status || '') : false;
-  const reviewStatusLabel = reviewStatus === 'approved'
+  const hasRequestedFeedback = reviewStatus === 'changes_requested'
+    || Boolean(project?.latestChangeRequest && project.status === 'failed');
+  const canRevise = Boolean(project && canGenerateRevision && hasRequestedFeedback
+    && (project.status === 'draft' || project.status === 'failed' || (project.status === 'generating' && revisionPending)));
+  const reviewerNote = project?.review?.comment
+    || (['draft', 'failed', 'generating'].includes(project?.status || '') ? project?.latestChangeRequest : null);
+  const reviewStatusLabel = project?.status === 'failed'
+    ? 'Generation failed'
+    : reviewStatus === 'approved'
     ? 'Approved'
     : reviewStatus === 'changes_requested'
       ? 'Changes requested'
       : 'Awaiting review';
+  const reviewStatusClass = project?.status === 'failed' ? 'review-status-failed' : 'review-status-' + reviewStatus;
 
   async function submitReview(decision: 'approve' | 'request_changes') {
     if (!project?.revisionId) return;
@@ -99,6 +171,76 @@ export default function ProjectReviewPage() {
       setReviewError(cause instanceof Error ? cause.message : 'Could not save the review.');
     } finally {
       setReviewBusy(false);
+    }
+  }
+
+  async function submitRevision() {
+    if (!project || revisionBusy) return;
+    setRevisionBusy(true);
+    setRevisionError('');
+    setRevisionMessage('');
+    let pending = pendingRevisionRef.current || readPendingRevisionRequest(project.id);
+    if (!pending) {
+      pending = { idempotencyKey: crypto.randomUUID(), topic: revisionTopic.trim() };
+      pendingRevisionRef.current = pending;
+      writePendingRevisionRequest(project.id, pending);
+    }
+
+    const keepRequest = () => {
+      pendingRevisionRef.current = pending;
+      writePendingRevisionRequest(project.id, pending);
+      setRevisionPending(true);
+    };
+    const clearRequest = () => {
+      pendingRevisionRef.current = null;
+      writePendingRevisionRequest(project.id, null);
+      setRevisionPending(false);
+    };
+
+    try {
+      let response: Response;
+      try {
+        response = await fetch('/api/reels/' + encodeURIComponent(project.id) + '/regenerate', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'Idempotency-Key': pending.idempotencyKey },
+          body: JSON.stringify({ topic: pending.topic }),
+        });
+      } catch {
+        keepRequest();
+        setRevisionError('We lost the connection before confirming this revision. Retry to check the same request.');
+        return;
+      }
+
+      let data: Record<string, any>;
+      try {
+        data = await response.json() as Record<string, any>;
+      } catch {
+        keepRequest();
+        setRevisionError('We could not read the server response. Retry to check the same revision request.');
+        return;
+      }
+
+      if (!response.ok) {
+        const existingRequest = response.status === 409 && data.error === 'GENERATION_ALREADY_EXISTS';
+        if (existingRequest && data.status !== 'failed' && data.status !== 'cancelled') {
+          keepRequest();
+          setRevisionMessage('This revision is already queued or running. Retry this same request later to retrieve its result.');
+        } else {
+          clearRequest();
+          setRevisionError(existingRequest && data.status === 'failed'
+            ? 'The revision failed. You can submit again to create another revision.'
+            : data.message || data.error || 'Could not generate the revised Reel.');
+        }
+        return;
+      }
+
+      clearRequest();
+      const updatedProject = data as SavedProject;
+      setProject(updatedProject);
+      setRevisionTopic(updatedProject.topic || pending.topic);
+      setRevisionMessage('New revision generated. It is ready for review.');
+    } finally {
+      setRevisionBusy(false);
     }
   }
   return (
@@ -126,13 +268,13 @@ export default function ProjectReviewPage() {
                   <div className="eyebrow">REVISION REVIEW</div>
                   <h2>{reviewStatusLabel}</h2>
                 </div>
-                <span className={'review-status-pill review-status-' + reviewStatus}>{reviewStatusLabel}</span>
+                <span className={'review-status-pill ' + reviewStatusClass}>{reviewStatusLabel}</span>
               </div>
-              {project.review?.comment && (
+              {reviewerNote && (
                 <div className="review-saved-comment">
-                  <strong>Reviewer note</strong>
-                  <p>{project.review.comment}</p>
-                  {project.review.reviewedAt && <span>Recorded {formattedDate(project.review.reviewedAt)}</span>}
+                  <strong>Latest reviewer note</strong>
+                  <p>{reviewerNote}</p>
+                  {project.review?.reviewedAt && <span>Recorded {formattedDate(project.review.reviewedAt)}</span>}
                 </div>
               )}
               {reviewStatus === 'pending' && canReview && reviewable && (
@@ -156,8 +298,29 @@ export default function ProjectReviewPage() {
                   </div>
                 </div>
               )}
-              {reviewStatus === 'pending' && (!canReview || !reviewable) && (
+              {reviewStatus === 'pending' && (!canReview || !reviewable) && !canRevise && (
                 <p className="review-helper">An owner or reviewer can review this Reel after generation is complete.</p>
+              )}
+              {canRevise && (
+                <div className="review-controls revision-controls">
+                  <label htmlFor="revision-topic">Update the Reel prompt <span>Reviewer feedback is included automatically</span></label>
+                  <textarea
+                    id="revision-topic"
+                    value={revisionTopic}
+                    onChange={(event) => setRevisionTopic(event.target.value)}
+                    maxLength={800}
+                    disabled={revisionBusy || revisionPending}
+                    placeholder="Update the prompt or keep the original topic"
+                  />
+                  <p className="review-helper">This creates a new version and preserves the previous video and reviewer note.</p>
+                  <div className="review-actions">
+                    <button className="primary-button" type="button" onClick={() => void submitRevision()} disabled={revisionBusy || (!revisionPending && revisionTopic.trim().length < 4)}>
+                      {revisionBusy ? 'Generating revision…' : revisionPending ? 'Retry same revision' : 'Generate revised Reel'}
+                    </button>
+                  </div>
+                  {revisionMessage && <p className="review-success" role="status">{revisionMessage}</p>}
+                  {revisionError && <p className="auth-error" role="alert">{revisionError}</p>}
+                </div>
               )}
               {reviewMessage && <p className="review-success" role="status">{reviewMessage}</p>}
               {reviewError && <p className="auth-error" role="alert">{reviewError}</p>}

@@ -127,7 +127,8 @@ A revision is an immutable snapshot of the prompt and generated plan. Correction
   "promptSnapshot": {
     "topic": "Original or revised topic",
     "audience": "Indian school and early college students",
-    "tone": "clear, friendly, and engaging"
+    "tone": "clear, friendly, and engaging",
+    "revisionInstructions": "Reviewer feedback addressed by this version, when applicable"
   },
   "promptVersion": "reel-plan-v1",
   "voiceProfileSnapshot": {
@@ -358,4 +359,4 @@ Each media_assets record includes the workspace, Reel, revision, job, media ID, 
 
 The media files remain on the app host. A deployed multi-instance or serverless app must move the bytes to R2 before it can serve the same Reels reliably across instances.
 
-Review workflow: a generated Reel enters needs_review; an owner or reviewer can approve it to ready or request changes, which returns the Reel to draft.
+Review workflow: a generated Reel enters needs_review; an owner or reviewer can approve it to ready or request changes, which returns the Reel to draft. An owner or editor can then submit a new prompt through `/api/reels/:reelId/regenerate`; the server adds the stored review comment to the prompt snapshot and creates a new immutable revision on the same Reel. The earlier revision and media remain intact.

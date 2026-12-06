@@ -168,6 +168,155 @@ export async function createGenerationRecords(input: StartGenerationInput) {
   return { created: true as const, reelId: reelId.toHexString(), jobId: jobId.toHexString(), status: 'queued' };
 }
 
+export async function createRevisionGenerationRecords(input: {
+  workspaceId: string;
+  userId: string;
+  reelId: string;
+  idempotencyKey: string;
+  topic: string;
+}) {
+  await ensureReelIndexes();
+  if (!ObjectId.isValid(input.reelId)) return { kind: 'not_found' as const };
+  const db = await getMongoDb();
+  const workspaceId = toObjectId(input.workspaceId);
+  const reelId = toObjectId(input.reelId);
+  const idempotencyKey = input.idempotencyKey.trim();
+  if (!idempotencyKey || idempotencyKey.length > 128) return { kind: 'invalid_key' as const };
+
+  const jobs = db.collection('generation_jobs');
+  const existing = await jobs.findOne({ workspaceId, idempotencyKey });
+  if (existing) {
+    if (String(existing.reelId) !== input.reelId) return { kind: 'key_conflict' as const };
+    return {
+      kind: 'existing' as const,
+      reelId: String(existing.reelId),
+      jobId: String(existing._id),
+      status: String(existing.status),
+    };
+  }
+
+  const reels = db.collection('reels');
+  const reel = await reels.findOne({ _id: reelId, workspaceId });
+  if (!reel || !reel.currentRevisionId) return { kind: 'not_found' as const };
+  if (!['draft', 'failed'].includes(String(reel.status))) return { kind: 'not_revisionable' as const };
+
+  const revisions = db.collection('reel_revisions');
+  const currentRevision = await revisions.findOne({ _id: reel.currentRevisionId, reelId, workspaceId });
+  if (!currentRevision) return { kind: 'not_revisionable' as const };
+  let feedbackRevision = currentRevision;
+  if (currentRevision.review?.status !== 'changes_requested') {
+    if (reel.status !== 'failed') return { kind: 'not_revisionable' as const };
+    feedbackRevision = await revisions.find({ workspaceId, reelId, 'review.status': 'changes_requested' })
+      .sort({ version: -1 })
+      .limit(1)
+      .next() as typeof currentRevision;
+    if (!feedbackRevision) return { kind: 'not_revisionable' as const };
+  }
+
+  const revisionInstructions = typeof feedbackRevision.review?.comment === 'string'
+    ? feedbackRevision.review.comment.trim()
+    : '';
+  if (!revisionInstructions) return { kind: 'not_revisionable' as const };
+
+  const voiceSnapshot = currentRevision.voiceProfileSnapshot || {};
+  const providerVoiceId = typeof voiceSnapshot.providerVoiceId === 'string' ? voiceSnapshot.providerVoiceId : '';
+  if (!providerVoiceId) return { kind: 'voice_unavailable' as const };
+
+  const now = new Date();
+  const jobId = new ObjectId();
+  const audience = String(reel.audience || DEFAULT_AUDIENCE);
+  const tone = String(reel.tone || DEFAULT_TONE);
+  const job = {
+    _id: jobId,
+    workspaceId,
+    reelId,
+    revisionId: null,
+    requestedBy: input.userId,
+    idempotencyKey,
+    status: 'queued',
+    currentStep: null,
+    steps: GENERATION_STEPS.map((name) => ({
+      name,
+      status: 'pending',
+      attempts: 0,
+      startedAt: null,
+      completedAt: null,
+      artifactIds: [],
+    })),
+    promptSnapshot: { topic: input.topic, audience, tone, revisionInstructions },
+    voiceProfileSnapshot: voiceSnapshot,
+    providerRequestIds: { gemini: null, elevenlabs: null },
+    usage: {
+      geminiTokens: null,
+      geminiPlanAttempts: null,
+      elevenlabsCharacters: null,
+      estimatedCost: null,
+      currency: null,
+    },
+    preflight: null,
+    error: null,
+    createdAt: now,
+    startedAt: null,
+    completedAt: null,
+    updatedAt: now,
+  };
+
+  try {
+    await jobs.insertOne(job);
+  } catch (error) {
+    if (isDuplicateKey(error)) {
+      const concurrent = await jobs.findOne({ workspaceId, idempotencyKey });
+      if (concurrent && String(concurrent.reelId) === input.reelId) {
+        return {
+          kind: 'existing' as const,
+          reelId: String(concurrent.reelId),
+          jobId: String(concurrent._id),
+          status: String(concurrent.status),
+        };
+      }
+      if (concurrent) return { kind: 'key_conflict' as const };
+    }
+    throw error;
+  }
+
+  try {
+    const updated = await reels.updateOne(
+      { _id: reelId, workspaceId, status: reel.status, currentRevisionId: reel.currentRevisionId },
+      {
+        $set: {
+          topic: input.topic,
+          audience,
+          tone,
+          status: 'generating',
+          currentJobId: jobId,
+          updatedAt: now,
+        },
+      },
+    );
+    if (!updated.matchedCount) {
+      await jobs.deleteOne({ _id: jobId, workspaceId });
+      return { kind: 'not_revisionable' as const };
+    }
+  } catch (error) {
+    await jobs.deleteOne({ _id: jobId, workspaceId }).catch(() => undefined);
+    throw error;
+  }
+
+  return {
+    kind: 'created' as const,
+    reelId: input.reelId,
+    jobId: jobId.toHexString(),
+    status: 'queued',
+    topic: input.topic,
+    audience,
+    tone,
+    voiceSelection: String(voiceSnapshot.profileKey || ''),
+    providerVoiceId,
+    modelId: String(voiceSnapshot.modelId || process.env.ELEVENLABS_MODEL_ID || 'eleven_multilingual_v2'),
+    revisionInstructions,
+  };
+}
+
 export async function startGenerationStep(workspaceIdValue: string, jobIdValue: string, step: GenerationStep) {
   const db = await getMongoDb();
   const now = new Date();
@@ -220,6 +369,7 @@ export async function createRevisionFromPlan(input: {
   voiceSelection: string;
   providerVoiceId: string;
   modelId: string;
+  revisionInstructions?: string;
 }) {
   const db = await getMongoDb();
   const workspaceId = toObjectId(input.workspaceId);
@@ -236,7 +386,12 @@ export async function createRevisionFromPlan(input: {
     reelId,
     version,
     generationJobId: jobId,
-    promptSnapshot: { topic: input.topic, audience: input.audience, tone: input.tone },
+    promptSnapshot: {
+      topic: input.topic,
+      audience: input.audience,
+      tone: input.tone,
+      ...(input.revisionInstructions ? { revisionInstructions: input.revisionInstructions } : {}),
+    },
     promptVersion: 'reel-plan-v1',
     voiceProfileSnapshot: {
       profileKey: input.voiceSelection,
@@ -957,7 +1112,7 @@ export async function getWorkspaceReel(workspaceIdValue: string, reelIdValue: st
   const reel = await db.collection('reels').findOne({ _id: reelId, workspaceId });
   if (!reel) return null;
 
-  const [revision, job, assets] = await Promise.all([
+  const [revision, job, assets, latestChangeRequest] = await Promise.all([
     reel.currentRevisionId
       ? db.collection('reel_revisions').findOne({ _id: reel.currentRevisionId, reelId, workspaceId })
       : null,
@@ -965,8 +1120,17 @@ export async function getWorkspaceReel(workspaceIdValue: string, reelIdValue: st
       ? db.collection('generation_jobs').findOne({ _id: reel.currentJobId, reelId, workspaceId })
       : null,
     db.collection('media_assets').find({ reelId, workspaceId, deletedAt: null }).toArray(),
+    db.collection('reel_revisions').find({ workspaceId, reelId, 'review.status': 'changes_requested' })
+      .sort({ version: -1 })
+      .limit(1)
+      .next(),
   ]);
-  return serializeReel(reel, revision, assets, job);
+  return {
+    ...serializeReel(reel, revision, assets, job),
+    latestChangeRequest: typeof latestChangeRequest?.review?.comment === 'string'
+      ? latestChangeRequest.review.comment
+      : null,
+  };
 }
 
 export async function reviewWorkspaceRevision(input: {

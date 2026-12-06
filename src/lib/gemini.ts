@@ -35,6 +35,7 @@ function buildPrompt(
   maxWords: number,
   wordsPerMinute: number,
   correction?: string,
+  revisionInstructions?: string,
 ): string {
   const estimatedMinSeconds = Math.round((minWords / wordsPerMinute) * 60);
   const estimatedMaxSeconds = Math.round((maxWords / wordsPerMinute) * 60);
@@ -55,6 +56,9 @@ function buildPrompt(
     '- Use visualType from: process, cycle, compare, concept. Provide 2 to 4 short visualLabels per scene.',
     '- Keep onScreenText short enough to read on a phone.',
     '- Do not invent statistics, citations, or facts. Flag uncertainty in the narration when appropriate.',
+    revisionInstructions
+      ? 'Revision instructions: Address this reviewer feedback while preserving factual accuracy and all Reel requirements: ' + revisionInstructions
+      : '',
     correction || '',
     '',
     'Return only valid JSON matching: {"title": string, "script": string, "scenes": [{"heading": string, "narration": string, "onScreenText": string, "visualType": "process"|"cycle"|"compare"|"concept", "visualLabels": string[]}]}.',
@@ -121,6 +125,7 @@ export async function createReelPlan(
   audience: string,
   tone: string,
   configuredWordsPerMinute = DEFAULT_WORDS_PER_MINUTE,
+  revisionInstructions?: string,
 ): Promise<ReelPlan> {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) throw new Error('GEMINI_API_KEY is missing. Add it to reel-studio/.env.local.');
@@ -136,7 +141,7 @@ export async function createReelPlan(
   let correction = '';
 
   for (let attempt = 1; attempt <= MAX_PLAN_ATTEMPTS; attempt += 1) {
-    const prompt = buildPrompt(topic, audience, tone, minWords, maxWords, wordsPerMinute, correction);
+    const prompt = buildPrompt(topic, audience, tone, minWords, maxWords, wordsPerMinute, correction, revisionInstructions);
     const value = await requestPlan(apiKey, model, prompt);
 
     if (typeof value.title !== 'string' || typeof value.script !== 'string'
