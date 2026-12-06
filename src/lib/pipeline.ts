@@ -1,11 +1,11 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { bundle } from '@remotion/bundler';
 import { renderMedia, selectComposition } from '@remotion/renderer';
 import { createReelPlan } from './gemini';
 import { synthesizeSpeech } from './elevenlabs';
-import { ensurePrivateMediaStorage } from './media-storage';
+import { ensurePrivateMediaStorage, getGenerationArtifactDirectory } from './media-storage';
 import {
   completeGeneration,
   createMediaAssetRecords,
@@ -20,7 +20,7 @@ import {
 } from './reel-repository';
 import type { Alignment, ReelPlan, TimedScene } from './types';
 
-type ReelGenerationInput = {
+export type ReelGenerationInput = {
   topic: string;
   audience: string;
   tone: string;
@@ -31,7 +31,11 @@ type ReelGenerationInput = {
   workspaceId: string;
   reelId: string;
   jobId: string;
+  mediaId?: string;
 };
+
+export type DurableStepRunner = <T>(id: string, operation: () => Promise<T>) => Promise<T>;
+type SpeechArtifact = { audioBase64: string; alignment: Alignment; requestId?: string };
 
 function timeAt(alignment: Alignment, characterIndex: number, edge: 'start' | 'end'): number {
   const times = edge === 'start' ? alignment.character_start_times_seconds : alignment.character_end_times_seconds;
@@ -55,13 +59,15 @@ function timedScenes(plan: ReelPlan, alignment: Alignment): TimedScene[] {
   });
 }
 
-export async function generateReel(input: ReelGenerationInput) {
-  const mediaId = randomUUID();
+export async function generateReel(input: ReelGenerationInput, stepRunner?: DurableStepRunner) {
+  const mediaId = input.mediaId || randomUUID();
+  const runStep: DurableStepRunner = stepRunner || ((_id, operation) => operation());
   let activeStep: GenerationStep | null = null;
   let audioPath = '';
   let videoPath = '';
   let renderPublicDir = '';
   let revisionId = '';
+  let generationArtifactDir = '';
 
   async function beginStep(step: GenerationStep) {
     activeStep = step;
@@ -77,62 +83,102 @@ export async function generateReel(input: ReelGenerationInput) {
     const privateDir = await ensurePrivateMediaStorage();
     audioPath = path.join(privateDir, `${mediaId}.mp3`);
     videoPath = path.join(privateDir, `${mediaId}.mp4`);
+    generationArtifactDir = getGenerationArtifactDirectory(input.jobId);
+    await mkdir(generationArtifactDir, { recursive: true });
     renderPublicDir = path.join(privateDir, 'render-input', mediaId);
     const renderAssetsDir = path.join(renderPublicDir, 'generated');
     await mkdir(renderAssetsDir, { recursive: true });
     const renderAudioPath = path.join(renderAssetsDir, mediaId + '.mp3');
+    const speechArtifactPath = path.join(generationArtifactDir, 'speech.json');
 
     const configuredWordsPerMinute = Number(process.env.ELEVENLABS_ESTIMATED_WORDS_PER_MINUTE || 141);
 
-    await beginStep('planning');
-    const plan = await createReelPlan(input.topic, input.audience, input.tone, configuredWordsPerMinute, input.revisionInstructions);
-    await finishStep('planning');
+    const plan = await runStep('generation-planning', async () => {
+      await beginStep('planning');
+      const generatedPlan = await createReelPlan(input.topic, input.audience, input.tone, configuredWordsPerMinute, input.revisionInstructions);
+      await finishStep('planning');
+      return generatedPlan;
+    });
 
-    await beginStep('preflight');
-    revisionId = await createRevisionFromPlan({
-      workspaceId: input.workspaceId,
-      reelId: input.reelId,
-      jobId: input.jobId,
-      createdBy: input.userId,
-      plan,
-      topic: input.topic,
-      audience: input.audience,
-      tone: input.tone,
-      voiceSelection: input.voiceSelection,
-      providerVoiceId: input.voiceId,
-      modelId: process.env.ELEVENLABS_MODEL_ID || 'eleven_multilingual_v2',
-      revisionInstructions: input.revisionInstructions,
+    revisionId = await runStep('generation-preflight', async () => {
+      await beginStep('preflight');
+      const savedRevisionId = await createRevisionFromPlan({
+        workspaceId: input.workspaceId,
+        reelId: input.reelId,
+        jobId: input.jobId,
+        createdBy: input.userId,
+        plan,
+        topic: input.topic,
+        audience: input.audience,
+        tone: input.tone,
+        voiceSelection: input.voiceSelection,
+        providerVoiceId: input.voiceId,
+        modelId: process.env.ELEVENLABS_MODEL_ID || 'eleven_multilingual_v2',
+        revisionInstructions: input.revisionInstructions,
+      });
+      await finishStep('preflight');
+      return savedRevisionId;
     });
-    await finishStep('preflight');
 
-    await beginStep('synthesizing');
-    await updateGenerationUsage({
-      workspaceId: input.workspaceId,
-      jobId: input.jobId,
-      elevenlabsCharacters: plan.script.length,
-    });
-    const speech = await synthesizeSpeech(plan.script, input.voiceId);
-    await updateGenerationUsage({
-      workspaceId: input.workspaceId,
-      jobId: input.jobId,
-      elevenlabsRequestId: speech.requestId || null,
-    });
-    await finishStep('synthesizing');
+    const speechMetadata = await runStep('generation-synthesizing', async () => {
+      await beginStep('synthesizing');
+      let storedSpeech: SpeechArtifact | null;
+      try {
+        storedSpeech = JSON.parse(await readFile(speechArtifactPath, 'utf8')) as SpeechArtifact;
+      } catch {
+        storedSpeech = null;
+      }
 
-    await beginStep('aligning');
-    const scenes = timedScenes(plan, speech.alignment);
-    const durationSeconds = speech.alignment.character_end_times_seconds.at(-1) || 60;
-    await updateRevisionAlignment({
-      workspaceId: input.workspaceId,
-      reelId: input.reelId,
-      revisionId,
-      scenes,
-      actualDurationSeconds: Math.round(durationSeconds * 10) / 10,
+      if (!storedSpeech?.audioBase64 || !storedSpeech.alignment) {
+        await updateGenerationUsage({
+          workspaceId: input.workspaceId,
+          jobId: input.jobId,
+          elevenlabsCharacters: plan.script.length,
+        });
+        const speech = await synthesizeSpeech(plan.script, input.voiceId);
+        storedSpeech = {
+          audioBase64: speech.audio.toString('base64'),
+          alignment: speech.alignment,
+          requestId: speech.requestId,
+        };
+        const temporaryPath = speechArtifactPath + '.tmp';
+        await writeFile(temporaryPath, JSON.stringify(storedSpeech));
+        await rename(temporaryPath, speechArtifactPath);
+      }
+      await updateGenerationUsage({
+        workspaceId: input.workspaceId,
+        jobId: input.jobId,
+        elevenlabsRequestId: storedSpeech.requestId || null,
+      });
+      await finishStep('synthesizing');
+      return { requestId: storedSpeech.requestId || null };
     });
-    if (durationSeconds < 60 || durationSeconds > 90) {
-      throw new Error(`The generated voiceover is ${Math.round(durationSeconds)} seconds. Try a more focused prompt to keep the Reel near 60–90 seconds.`);
-    }
-    await finishStep('aligning');
+    const storedSpeech = JSON.parse(await readFile(speechArtifactPath, 'utf8')) as { audioBase64: string; alignment: Alignment; requestId?: string };
+    if (!storedSpeech.audioBase64 || !storedSpeech.alignment) throw new Error('Saved narration artifacts are unavailable.');
+    const speech = {
+      audio: Buffer.from(storedSpeech.audioBase64, 'base64'),
+      alignment: storedSpeech.alignment,
+      requestId: speechMetadata.requestId || storedSpeech.requestId,
+    };
+
+    const aligned = await runStep('generation-aligning', async () => {
+      await beginStep('aligning');
+      const scenes = timedScenes(plan, speech.alignment);
+      const durationSeconds = speech.alignment.character_end_times_seconds.at(-1) || 60;
+      await updateRevisionAlignment({
+        workspaceId: input.workspaceId,
+        reelId: input.reelId,
+        revisionId,
+        scenes,
+        actualDurationSeconds: Math.round(durationSeconds * 10) / 10,
+      });
+      if (durationSeconds < 60 || durationSeconds > 90) {
+        throw new Error(`The generated voiceover is ${Math.round(durationSeconds)} seconds. Try a more focused prompt to keep the Reel near 60–90 seconds.`);
+      }
+      await finishStep('aligning');
+      return { scenes, durationSeconds };
+    });
+    const { scenes, durationSeconds } = aligned;
 
     await writeFile(audioPath, speech.audio);
     await writeFile(renderAudioPath, speech.audio);
@@ -143,48 +189,53 @@ export async function generateReel(input: ReelGenerationInput) {
       durationSeconds,
     };
 
-    await beginStep('rendering');
-    const serveUrl = await bundle({ entryPoint: path.join(process.cwd(), 'src', 'remotion', 'index.ts'), publicDir: renderPublicDir });
-    const composition = await selectComposition({ serveUrl, id: 'EducationalReel', inputProps });
-    await renderMedia({
-      composition,
-      serveUrl,
-      codec: 'h264',
-      outputLocation: videoPath,
-      inputProps,
-      audioCodec: 'aac',
+    await runStep('generation-rendering', async () => {
+      await beginStep('rendering');
+      const serveUrl = await bundle({ entryPoint: path.join(process.cwd(), 'src', 'remotion', 'index.ts'), publicDir: renderPublicDir });
+      const composition = await selectComposition({ serveUrl, id: 'EducationalReel', inputProps });
+      await renderMedia({
+        composition,
+        serveUrl,
+        codec: 'h264',
+        outputLocation: videoPath,
+        inputProps,
+        audioCodec: 'aac',
+      });
+      await finishStep('rendering');
     });
-    await finishStep('rendering');
 
-    await beginStep('recording_media');
-    const assets = await createMediaAssetRecords({
-      workspaceId: input.workspaceId,
-      reelId: input.reelId,
-      revisionId,
-      jobId: input.jobId,
-      files: [
-        {
-          mediaId,
-          kind: 'audio',
-          filePath: audioPath,
-          contentType: 'audio/mpeg',
-          durationSeconds,
-          codec: 'mp3',
-        },
-        {
-          mediaId,
-          kind: 'video',
-          filePath: videoPath,
-          contentType: 'video/mp4',
-          durationSeconds,
-          width: 1080,
-          height: 1920,
-          codec: 'h264',
-        },
-      ],
+    const assets = await runStep('generation-recording-media', async () => {
+      await beginStep('recording_media');
+      const savedAssets = await createMediaAssetRecords({
+        workspaceId: input.workspaceId,
+        reelId: input.reelId,
+        revisionId,
+        jobId: input.jobId,
+        files: [
+          {
+            mediaId,
+            kind: 'audio',
+            filePath: audioPath,
+            contentType: 'audio/mpeg',
+            durationSeconds,
+            codec: 'mp3',
+          },
+          {
+            mediaId,
+            kind: 'video',
+            filePath: videoPath,
+            contentType: 'video/mp4',
+            durationSeconds,
+            width: 1080,
+            height: 1920,
+            codec: 'h264',
+          },
+        ],
+      });
+      await finishStep('recording_media');
+      await completeGeneration(input.workspaceId, input.reelId, input.jobId);
+      return savedAssets;
     });
-    await finishStep('recording_media');
-    await completeGeneration(input.workspaceId, input.reelId, input.jobId);
 
     return {
       id: input.reelId,
@@ -210,6 +261,7 @@ export async function generateReel(input: ReelGenerationInput) {
         jobId: input.jobId,
         step: activeStep,
         error,
+        expectedStatuses: ['queued', 'running'],
       }).catch(() => undefined),
       deleteMediaAssetRecordsForJob(input.workspaceId, input.jobId).catch(() => undefined),
       audioPath ? rm(audioPath, { force: true }) : Promise.resolve(),

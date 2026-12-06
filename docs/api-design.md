@@ -7,7 +7,7 @@
 
 ## 1. Purpose and scope
 
-This document defines the target versioned JSON API for the internal ReelStudio MVP. The current prototype also implements synchronous /api/generate, workspace-scoped Reel/job reads with media metadata reports, and authenticated local media delivery; see section 11.
+This document describes the implemented versioned JSON API and the remaining target surface for the internal ReelStudio MVP. Legacy routes for Reel generation, projects, job reads, and local media delivery are also available; see section 11.
 
 The API is designed for the later UI work. Google Stitch can be used to explore the screens after the contracts and data model are reviewed; this document does not prescribe the visual design.
 
@@ -26,7 +26,7 @@ The API is designed for the later UI work. Google Stitch can be used to explore 
 - All routes except health checks require a Better Auth session and active workspace membership.
 - The server derives the workspace from the session. Clients do not choose a workspace ID for authorization.
 - Use MongoDB ObjectIds serialized as strings in responses.
-- Return a requestId on responses and errors so a failure can be traced through Next.js, Inngest, and provider logs.
+- Return a requestId on responses and errors for HTTP request tracing; use the jobId to correlate durable Inngest stages and provider request IDs.
 - List endpoints use cursor pagination. Default page size is 20; maximum is 50.
 - Dates use ISO 8601 UTC strings.
 - No provider API key, raw provider response, or R2 object key is returned to the browser.
@@ -60,7 +60,7 @@ State-changing requests must use the configured CSRF protection for cookie-authe
 | POST /api/v1/reels/:reelId/revisions/:revisionId/review | Approve or request changes | 200 |
 | GET /api/v1/reels/:reelId/assets/:assetId/url | Get an authorized, short-lived media URL | 200 |
 
-That is the target architecture. In the current prototype, POST /api/generate persists job state but runs the pipeline synchronously; Inngest dispatch is future work.
+These versioned routes are implemented. Generation endpoints save a MongoDB job and return 202 after dispatching its IDs to Inngest. The Inngest handler is available at `/api/inngest`.
 
 ## 5. Request and response contracts
 
@@ -159,15 +159,13 @@ Response: 202 Accepted
 ~~~json
 {
   "reelId": "reel-id",
-  "revisionId": "revision-id",
   "jobId": "job-id",
   "status": "queued",
-  "statusUrl": "/api/v1/jobs/job-id",
   "requestId": "request-id"
 }
 ~~~
 
-The server checks workspace access and that the voice profile is approved and configured. Provider availability is not checked by the catalog or draft APIs. Generation remains a separate route and is not part of this implementation slice. The eventual worker should create the revision, job, and outbox event transactionally, and avoid duplicate charges for repeated idempotency keys.
+The response includes a `Location: /api/v1/jobs/:jobId` header. The server checks workspace access and that the voice profile is approved and configured. Provider availability is not checked by the catalog or draft APIs. The job and revision are persisted before dispatch. Inngest receives only the workspace, Reel, and job IDs; the worker reloads the prompt and voice snapshot from MongoDB. The current implementation does not yet use a transactional outbox, so a dispatch failure returns the saved IDs and the client can retry with the same idempotency key.
 
 ### Read job status
 
@@ -177,23 +175,22 @@ Response:
 
 ~~~json
 {
-  "id": "job-id",
-  "reelId": "reel-id",
-  "revisionId": "revision-id",
-  "status": "running",
-  "currentStep": "preflight",
-  "progress": {
-    "completedSteps": 1,
-    "totalSteps": 6
+  "job": {
+    "id": "job-id",
+    "reelId": "reel-id",
+    "revisionId": "revision-id",
+    "status": "running",
+    "currentStep": "preflight",
+    "steps": [],
+    "preflight": {
+      "scriptWordCount": 181,
+      "targetWordRange": { "min": 170, "max": 190 },
+      "estimatedDurationSeconds": 77,
+      "attempts": 1
+    },
+    "error": null,
+    "updatedAt": "2026-12-05T12:00:15Z"
   },
-  "preflight": {
-    "scriptWordCount": 181,
-    "targetWordRange": { "min": 170, "max": 190 },
-    "estimatedDurationSeconds": 77,
-    "attempts": 1
-  },
-  "error": null,
-  "updatedAt": "2026-12-05T12:00:15Z",
   "requestId": "request-id"
 }
 ~~~
@@ -256,21 +253,21 @@ For asynchronous generation, GET /api/v1/jobs/:jobId returns HTTP 200 with statu
 | 422 | Invalid fields or a voice profile that is disabled or ineligible before generation |
 | 429 | Per-user/workspace rate limit |
 | 500 | Unexpected internal error |
-| 502 | Upstream failure on a synchronous request; background job failures appear on the job resource |
+| 502 | Upstream failure on a synchronous provider request, if a future endpoint adds one |
 | 503 | Required provider or workflow service unavailable |
 
 Stable application error codes include VALIDATION_ERROR, VOICE_NOT_API_ELIGIBLE, SCRIPT_PREFLIGHT_FAILED, TTS_DURATION_OUT_OF_RANGE, PROVIDER_RATE_LIMITED, RENDER_FAILED, JOB_CANCELLED, and INTERNAL_ERROR.
 
 ## 7. Generation behavior and idempotency
 
-A generation job moves through queued, planning, preflight, synthesizing, aligning, rendering, uploading, then succeeded. It can end in failed or cancelled.
+A generation job moves through queued, planning, preflight, synthesizing, aligning, rendering, media recording, then succeeded. It can end in failed or cancelled.
 
 1. Gemini returns a schema-valid plan.
 2. The server counts only the narration obtained by joining scene narration in order.
 3. The target word range is calculated from the selected voice profile’s estimatedWordsPerMinute. The current prototype uses 141 words per minute and targets 170–190 words, based on a measured sample.
 4. If the count is outside the range, make at most one Gemini rewrite. If the second draft still fails, mark the job failed with SCRIPT_PREFLIGHT_FAILED and do not call ElevenLabs; the client reads this result from the job resource.
 5. After preflight passes, call ElevenLabs once for that job. If actual voice duration is outside 60–90 seconds, store the returned audio when available, fail with TTS_DURATION_OUT_OF_RANGE, and do not automatically call ElevenLabs again.
-6. Inngest retries transient failures at a completed-stage boundary. A client must create a new job explicitly to request another TTS generation.
+6. Inngest persists successful named stages and deduplicates the event by job ID. Whole-workflow automatic retries are disabled (`retries: 0`) so an ambiguous provider timeout cannot automatically spend another ElevenLabs credit. Retry a saved queued job with its same idempotency key; after a terminal failure, a user must explicitly create a new job. Provider calls cannot be guaranteed exactly-once if a process stops after the provider accepts a request but before the result is saved.
 
 The Idempotency-Key is scoped to the workspace and stored with the job. It prevents double-clicks and network retries from creating duplicate jobs. The generation page temporarily stores the key and its request payload in the current browser tab’s session storage. If the network fails or the response cannot be read, retry sends that same key and payload. A confirmed result or failure clears it; a new generation gets a fresh key.
 
@@ -290,7 +287,7 @@ The Idempotency-Key is scoped to the workspace and stored with the job. It preve
 | API operation | MongoDB effect |
 |---|---|
 | Create Reel | Insert reels document |
-| Start generation | Insert reel_revisions and generation_jobs documents; insert outbox_events record |
+| Start generation | Insert or update the Reel and generation_jobs documents; send a stable Inngest event containing record IDs |
 | Poll job | Read generation_jobs and latest preflight/revision summary |
 | Read Reel | Read reels and authorized reel_revisions |
 | Review revision | Update review metadata and Reel status |
@@ -316,11 +313,11 @@ Scene-level edits, source-search/citation endpoints, Instagram publishing, user-
 
 ## 11. Implemented persistence endpoints
 
-These endpoints are the current internal prototype surface. The initial `/api/v1` catalog and draft routes are implemented; generation, jobs, and asset routes in the target table above remain future work.
+These endpoints are the current internal prototype surface. The versioned voice catalog, Reel draft/list/detail/edit, generation, job status, and cancellation routes are implemented. A signed R2 asset-URL endpoint remains future work.
 
 | Method and path | Purpose |
 |---|---|
-| POST `/api/generate` | Create a workspace Reel and generation job, run the pipeline, and return the saved Reel |
+| POST `/api/generate` | Create a workspace Reel and generation job, dispatch it, and return 202 with job IDs |
 | GET `/api/reels?limit=50&cursor=...` | Return one workspace-scoped page of Reels, a continuation cursor, and total count; archived Reels are excluded |
 | GET `/api/reels/:reelId` | Read the Reel’s current revision, media metadata reports, and available media URLs |
 | POST `/api/reels/import` | Import account-scoped browser-saved Reels into MongoDB once |
@@ -331,10 +328,14 @@ These endpoints are the current internal prototype surface. The initial `/api/v1
 | GET `/api/v1/voices` | Return enabled, approved environment-configured workspace voices without provider requests |
 | GET, POST `/api/v1/reels` | List paginated workspace Reels or create an ungenerated 9:16 draft |
 | GET, PATCH `/api/v1/reels/:reelId` | Read a Reel with revision summaries or edit an unrevised draft |
+| POST `/api/v1/reels/:reelId/generations` | Create or resume a generation job from an existing draft |
+| GET `/api/v1/jobs/:jobId` | Read persisted generation progress and safe error details |
+| POST `/api/v1/jobs/:jobId/cancel` | Cancel a queued/running job and signal Inngest |
+| GET `/api/inngest` and POST/PUT `/api/inngest` | Inngest function registration and event execution endpoint |
 
-The create page sends an `Idempotency-Key`. Repeating a successful key returns the existing Reel; repeating a key while its job is queued/running returns 409 with the job ID. A failed generation is stored with a failed job and Reel status; users need a new key to request another run.
+The create page sends an `Idempotency-Key`. Repeating a successful key returns the existing Reel; repeating a key while its job is queued/running returns the existing job ID and safely dispatches the same stable Inngest event. A dispatch error returns the saved job and Reel IDs so the same request can be retried. A failed generation is stored with a failed job and Reel status; users need a new key to request another run.
 
-The current pipeline is synchronous and capped by the route runtime. Job records are persistent and observable, but they are not yet dispatched to Inngest. Media metadata is in MongoDB; media bytes are local to the app host until R2 is connected.
+Generation runs through Inngest durable steps with MongoDB-backed progress and a maximum of two concurrent jobs per workspace. Cancellation updates job state and signals Inngest; an active stage may finish before cancellation takes effect at a step boundary. Automatic workflow retries are disabled to avoid duplicate paid provider calls after uncertain failures. Media metadata is in MongoDB; speech intermediates and media bytes remain on local disk, so production multi-instance hosting requires durable object storage and remote render storage.
 
 The Projects page requests 50 Reels at a time and provides a “Load older Reels” control while more results exist. Cursor ordering uses `createdAt` plus the MongoDB `_id` tie-breaker so adjacent pages do not skip records with matching timestamps.
 

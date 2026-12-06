@@ -4,6 +4,7 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
+    "dev:inngest": "npx --yes inngest-cli@latest dev -u http://localhost:3000/api/inngest",
     "build": "next build",
     "start": "next start",
     "typecheck": "tsc --noEmit",
@@ -14,6 +15,7 @@
     "@remotion/bundler": "4.0.548",
     "@remotion/renderer": "4.0.548",
     "better-auth": "^1.7.29",
+    "inngest": "^4.27.0",
     "mongodb": "^6.22.0",
     "next": "15.5.29",
     "react": "19.2.0",

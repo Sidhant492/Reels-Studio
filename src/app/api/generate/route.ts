@@ -1,13 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { NextResponse } from 'next/server';
-import { generateReel } from '@/lib/pipeline';
 import { resolveVoiceId } from '@/lib/elevenlabs';
+import { enqueueGenerationJob } from '@/lib/generation-workflow';
 import { createGenerationRecords, getWorkspaceReel } from '@/lib/reel-repository';
 import { getWorkspaceAccess, hasTrustedRequestOrigin, workspaceAccessError } from '@/lib/workspace';
 
 export const runtime = 'nodejs';
-export const maxDuration = 300;
-
 export async function POST(request: Request) {
   if (!hasTrustedRequestOrigin(request)) {
     return NextResponse.json({ error: 'UNTRUSTED_ORIGIN', message: 'Request origin was not accepted.' }, { status: 403 });
@@ -69,6 +67,19 @@ export async function POST(request: Request) {
       const existing = await getWorkspaceReel(access.context.workspace.id, records.reelId);
       if (existing) return NextResponse.json(existing);
     }
+    if (records.status === 'queued' || records.status === 'running') {
+      try {
+        await enqueueGenerationJob({ workspaceId: access.context.workspace.id, reelId: records.reelId, jobId: records.jobId });
+      } catch {
+        return NextResponse.json({
+          error: 'JOB_DISPATCH_FAILED',
+          message: 'The generation is saved but could not be queued. Retry this same request to dispatch it safely.',
+          reelId: records.reelId,
+          jobId: records.jobId,
+          status: records.status,
+        }, { status: 503 });
+      }
+    }
     return NextResponse.json(
       { error: 'GENERATION_ALREADY_EXISTS', message: 'A request with this idempotency key already exists.', reelId: records.reelId, jobId: records.jobId, status: records.status },
       { status: 409 },
@@ -76,23 +87,18 @@ export async function POST(request: Request) {
   }
 
   try {
-    const reel = await generateReel({
-      topic,
-      audience,
-      tone,
-      voiceId: providerVoiceId,
-      voiceSelection,
-      userId: access.context.user.id,
-      workspaceId: access.context.workspace.id,
-      reelId: records.reelId,
-      jobId: records.jobId,
-    });
-    return NextResponse.json(reel, { status: 201 });
-  } catch (error) {
-    const message = error instanceof Error ? error.message : 'Reel generation failed.';
+    await enqueueGenerationJob({ workspaceId: access.context.workspace.id, reelId: records.reelId, jobId: records.jobId });
+    return NextResponse.json({ reelId: records.reelId, jobId: records.jobId, status: 'queued' }, { status: 202 });
+  } catch {
     return NextResponse.json(
-      { error: 'GENERATION_FAILED', message, reelId: records.reelId, jobId: records.jobId },
-      { status: 502 },
+      {
+        error: 'JOB_DISPATCH_FAILED',
+        message: 'The generation is saved but could not be queued. Retry this same request to dispatch it safely.',
+        reelId: records.reelId,
+        jobId: records.jobId,
+        status: 'queued',
+      },
+      { status: 503 },
     );
   }
 }

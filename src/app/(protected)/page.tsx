@@ -79,6 +79,7 @@ export default function Home() {
   const [tone, setTone] = useState(DEFAULT_PREFERENCES.tone);
   const [status, setStatus] = useState('Loading available voices…');
   const [busy, setBusy] = useState(false);
+  const [cancelBusy, setCancelBusy] = useState(false);
   const [retryingSameGeneration, setRetryingSameGeneration] = useState(false);
   const [pendingJobId, setPendingJobId] = useState<string | null>(null);
   const [reel, setReel] = useState<Reel | null>(null);
@@ -198,6 +199,25 @@ export default function Home() {
     savePreferences({ ...preferences, defaultVoiceId: nextVoiceId });
   }
 
+  async function cancelGeneration() {
+    if (!pendingJobId || cancelBusy) return;
+    setCancelBusy(true);
+    setError('');
+    try {
+      const response = await fetch(`/api/v1/jobs/${encodeURIComponent(pendingJobId)}/cancel`, { method: 'POST' });
+      const data = await response.json() as { error?: string | { message?: string } };
+      if (!response.ok) {
+        const message = typeof data.error === 'string' ? data.error : data.error?.message;
+        throw new Error(message || 'Could not cancel this generation.');
+      }
+      setStatus('Cancellation requested. The current generation stage will stop before the next stage.');
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Could not cancel this generation.');
+    } finally {
+      setCancelBusy(false);
+    }
+  }
+
   async function generate(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setBusy(true);
@@ -262,6 +282,10 @@ export default function Home() {
           keepForSameAttempt(typeof data.jobId === 'string' ? data.jobId : undefined);
           setError('This generation already exists. We’re checking its status and will show the Reel when it is ready.');
           setStatus(`Existing generation status: ${data.status || 'unknown'}.`);
+        } else if (data.error === 'JOB_DISPATCH_FAILED' && typeof data.jobId === 'string') {
+          keepForSameAttempt(data.jobId);
+          setError('The generation is saved but the workflow could not be queued. Retry to dispatch this same job.');
+          setStatus('Generation is waiting to be queued.');
         } else {
           clearAttempt();
           setError(existingRequest && data.status === 'failed'
@@ -269,6 +293,13 @@ export default function Home() {
             : data.message || data.error || 'Reel generation failed.');
           setStatus('Generation stopped.');
         }
+        return;
+      }
+
+      if (response.status === 202 && typeof data.jobId === 'string') {
+        keepForSameAttempt(data.jobId);
+        setError('');
+        setStatus('Your Reel is queued. We’ll show it here when generation is complete.');
         return;
       }
 
@@ -336,10 +367,15 @@ export default function Home() {
               <span>{retryingSameGeneration ? 'Retrying uses the original prompt and request key to avoid duplicate generation.' : 'We check the script length before generating the voiceover.'}</span>
             </div>
 
-            <button className="generate-button" type="submit" disabled={busy || (!retryingSameGeneration && (!voiceId || topic.trim().length < 4))}>
-              <span>{busy ? 'Creating your Reel…' : retryingSameGeneration ? 'Retry same generation' : 'Generate Reel'}</span>
+            <button className="generate-button" type="submit" disabled={busy || Boolean(pendingJobId) || (!retryingSameGeneration && (!voiceId || topic.trim().length < 4))}>
+              <span>{busy ? 'Queueing your Reel…' : pendingJobId ? 'Generation in progress' : retryingSameGeneration ? 'Retry same generation' : 'Generate Reel'}</span>
               {busy ? <span className="spinner" aria-hidden="true" /> : <span aria-hidden="true">↑</span>}
             </button>
+            {retryingSameGeneration && pendingJobId && (
+              <button className="secondary-button link-button" type="button" onClick={() => void cancelGeneration()} disabled={cancelBusy}>
+                {cancelBusy ? 'Cancelling…' : 'Cancel generation'}
+              </button>
+            )}
             <p className="voice-status" role="status" aria-live="polite">{status}</p>
             {error && <div className="error-box" role="alert">{error}</div>}
           </form>

@@ -55,6 +55,10 @@ export async function ensureReelIndexes() {
         db.collection('reel_revisions').createIndex({ workspaceId: 1, reelId: 1, version: 1 }, { unique: true }),
         db.collection('generation_jobs').createIndex({ workspaceId: 1, idempotencyKey: 1 }, { unique: true }),
         db.collection('generation_jobs').createIndex({ workspaceId: 1, reelId: 1, createdAt: -1 }),
+        db.collection('reel_revisions').createIndex(
+          { workspaceId: 1, generationJobId: 1 },
+          { unique: true, partialFilterExpression: { generationJobId: { $type: 'objectId' } } },
+        ),
         db.collection('media_assets').createIndex({ workspaceId: 1, mediaId: 1, kind: 1 }, { unique: true }),
         db.collection('media_assets').createIndex({ workspaceId: 1, reelId: 1, kind: 1 }),
         db.collection('voice_profiles').createIndex({ workspaceId: 1, profileKey: 1 }, { unique: true }),
@@ -111,6 +115,7 @@ export async function createGenerationRecords(input: StartGenerationInput) {
     _id: jobId,
     workspaceId,
     reelId,
+    mediaId: randomUUID(),
     revisionId: null,
     requestedBy: input.userId,
     idempotencyKey,
@@ -230,6 +235,7 @@ export async function createRevisionGenerationRecords(input: {
     _id: jobId,
     workspaceId,
     reelId,
+    mediaId: randomUUID(),
     revisionId: null,
     requestedBy: input.userId,
     idempotencyKey,
@@ -376,6 +382,21 @@ export async function createRevisionFromPlan(input: {
   const reelId = toObjectId(input.reelId);
   const jobId = toObjectId(input.jobId);
   const revisions = db.collection('reel_revisions');
+  const existingRevision = await revisions.findOne({ workspaceId, reelId, generationJobId: jobId });
+  if (existingRevision) {
+    const now = new Date();
+    await Promise.all([
+      db.collection('reels').updateOne(
+        { _id: reelId, workspaceId },
+        { $set: { title: input.plan.title, currentRevisionId: existingRevision._id, updatedAt: now } },
+      ),
+      db.collection('generation_jobs').updateOne(
+        { _id: jobId, workspaceId },
+        { $set: { revisionId: existingRevision._id, preflight: input.plan.preflight, updatedAt: now } },
+      ),
+    ]);
+    return String(existingRevision._id);
+  }
   const version = (await revisions.countDocuments({ workspaceId, reelId })) + 1;
   const revisionId = new ObjectId();
   const now = new Date();
@@ -547,7 +568,13 @@ export async function createMediaAssetRecords(input: {
     };
   }));
 
-  if (assets.length) await db.collection('media_assets').insertMany(assets, { ordered: true });
+  if (assets.length) {
+    await Promise.all(assets.map((asset) => db.collection('media_assets').updateOne(
+      { workspaceId, mediaId: asset.mediaId, kind: asset.kind },
+      { $setOnInsert: asset },
+      { upsert: true },
+    )));
+  }
   if (generationJobId) {
     await db.collection('generation_jobs').updateOne(
       { _id: generationJobId, workspaceId },
@@ -637,6 +664,88 @@ export async function failGeneration(input: {
     { _id: toObjectId(input.reelId), workspaceId },
     { $set: { status: 'failed', updatedAt: now } },
   );
+}
+
+export async function cancelWorkspaceGenerationJob(workspaceIdValue: string, jobIdValue: string) {
+  if (!ObjectId.isValid(jobIdValue)) return null;
+  const db = await getMongoDb();
+  const workspaceId = toObjectId(workspaceIdValue);
+  const jobId = toObjectId(jobIdValue);
+  const jobs = db.collection('generation_jobs');
+  const job = await jobs.findOne({ _id: jobId, workspaceId });
+  if (!job) return null;
+
+  const now = new Date();
+  const cancelled = await jobs.updateOne(
+    { _id: jobId, workspaceId, status: { $in: ['queued', 'running'] } },
+    {
+      $set: {
+        status: 'cancelled',
+        currentStep: null,
+        completedAt: now,
+        updatedAt: now,
+        error: { code: 'JOB_CANCELLED', message: 'Generation was cancelled by a workspace member.', retryable: false },
+      },
+    },
+  );
+  if (cancelled.modifiedCount) {
+    await db.collection('reels').updateOne(
+      { _id: job.reelId, workspaceId, currentJobId: jobId, status: 'generating' },
+      { $set: { status: 'failed', updatedAt: now } },
+    );
+  }
+  return jobs.findOne({ _id: jobId, workspaceId });
+}
+
+export async function claimWorkspaceGenerationJob(workspaceIdValue: string, jobIdValue: string) {
+  if (!ObjectId.isValid(jobIdValue)) return false;
+  const now = new Date();
+  const result = await (await getMongoDb()).collection('generation_jobs').updateOne(
+    { _id: toObjectId(jobIdValue), workspaceId: toObjectId(workspaceIdValue), status: 'queued' },
+    { $set: { status: 'running', startedAt: now, updatedAt: now } },
+  );
+  return result.modifiedCount > 0;
+}
+
+export async function getWorkspaceGenerationInput(workspaceIdValue: string, jobIdValue: string) {
+  if (!ObjectId.isValid(jobIdValue)) return null;
+  const db = await getMongoDb();
+  const workspaceId = toObjectId(workspaceIdValue);
+  const jobId = toObjectId(jobIdValue);
+  let job = await db.collection('generation_jobs').findOne({ _id: jobId, workspaceId });
+  if (!job || !['queued', 'running'].includes(String(job.status))) return null;
+
+  const reel = await db.collection('reels').findOne({ _id: job.reelId, workspaceId, currentJobId: jobId, status: 'generating' });
+  if (!reel) return null;
+
+  if (typeof job.mediaId !== 'string' || !job.mediaId) {
+    await db.collection('generation_jobs').updateOne(
+      { _id: jobId, workspaceId, mediaId: { $exists: false } },
+      { $set: { mediaId: randomUUID() } },
+    );
+    job = await db.collection('generation_jobs').findOne({ _id: jobId, workspaceId });
+    if (!job) return null;
+  }
+
+  const prompt = job.promptSnapshot || {};
+  const voice = job.voiceProfileSnapshot || {};
+  if (typeof prompt.topic !== 'string' || typeof prompt.audience !== 'string' || typeof prompt.tone !== 'string'
+    || typeof voice.providerVoiceId !== 'string' || typeof voice.profileKey !== 'string') {
+    throw new Error('Generation job is missing its saved prompt or voice settings.');
+  }
+  return {
+    topic: prompt.topic,
+    audience: prompt.audience,
+    tone: prompt.tone,
+    voiceId: voice.providerVoiceId,
+    voiceSelection: voice.profileKey,
+    revisionInstructions: typeof prompt.revisionInstructions === 'string' ? prompt.revisionInstructions : undefined,
+    userId: String(job.requestedBy),
+    workspaceId: workspaceIdValue,
+    reelId: String(job.reelId),
+    jobId: jobIdValue,
+    mediaId: String(job.mediaId),
+  };
 }
 
 export async function importLegacyReels(input: {
@@ -784,6 +893,100 @@ export async function createWorkspaceReelDraft(input: ReelDraftInput) {
   };
   await db.collection('reels').insertOne(reel);
   return serializeDraftSummary(reel);
+}
+
+export async function createDraftGenerationRecords(input: {
+  workspaceId: string;
+  userId: string;
+  reelId: string;
+  idempotencyKey: string;
+  voiceProfileId: string;
+}) {
+  await ensureReelIndexes();
+  if (!ObjectId.isValid(input.reelId) || !ObjectId.isValid(input.voiceProfileId)) return { kind: 'not_found' as const };
+  const key = input.idempotencyKey.trim();
+  if (!key || key.length > 128) return { kind: 'invalid_key' as const };
+
+  const db = await getMongoDb();
+  const workspaceId = toObjectId(input.workspaceId);
+  const reelId = toObjectId(input.reelId);
+  const voiceProfileId = toObjectId(input.voiceProfileId);
+  const jobs = db.collection('generation_jobs');
+  const existing = await jobs.findOne({ workspaceId, idempotencyKey: key });
+  if (existing) {
+    if (String(existing.reelId) !== input.reelId) return { kind: 'key_conflict' as const };
+    return { kind: 'existing' as const, reelId: String(existing.reelId), jobId: String(existing._id), status: String(existing.status) };
+  }
+
+  const voice = await db.collection('voice_profiles').findOne({
+    _id: voiceProfileId,
+    workspaceId,
+    provider: 'elevenlabs',
+    enabled: true,
+    approvalStatus: 'approved',
+    providerVoiceId: { $type: 'string', $ne: '' },
+  });
+  if (!voice) return { kind: 'voice_unavailable' as const };
+
+  const reels = db.collection('reels');
+  const reel = await reels.findOne({ _id: reelId, workspaceId });
+  if (!reel) return { kind: 'not_found' as const };
+  const retryableDraft = reel.status === 'draft' || (reel.status === 'failed' && !reel.currentRevisionId);
+  if (!retryableDraft || reel.currentRevisionId) return { kind: 'not_revisionable' as const };
+
+  const now = new Date();
+  const jobId = new ObjectId();
+  const modelId = String(voice.supportedModels?.[0] || process.env.ELEVENLABS_MODEL_ID || 'eleven_multilingual_v2');
+  const job = {
+    _id: jobId,
+    workspaceId,
+    reelId,
+    mediaId: randomUUID(),
+    revisionId: null,
+    requestedBy: input.userId,
+    idempotencyKey: key,
+    status: 'queued',
+    currentStep: null,
+    steps: GENERATION_STEPS.map((name) => ({ name, status: 'pending', attempts: 0, startedAt: null, completedAt: null, artifactIds: [] })),
+    promptSnapshot: { topic: reel.topic, audience: reel.audience, tone: reel.tone },
+    voiceProfileSnapshot: {
+      profileKey: String(voice.profileKey),
+      provider: String(voice.provider),
+      providerVoiceId: String(voice.providerVoiceId),
+      modelId,
+    },
+    providerRequestIds: { gemini: null, elevenlabs: null },
+    usage: { geminiTokens: null, geminiPlanAttempts: null, elevenlabsCharacters: null, estimatedCost: null, currency: null },
+    preflight: null,
+    error: null,
+    createdAt: now,
+    startedAt: null,
+    completedAt: null,
+    updatedAt: now,
+  };
+
+  try {
+    await jobs.insertOne(job);
+  } catch (error) {
+    if (isDuplicateKey(error)) {
+      const concurrent = await jobs.findOne({ workspaceId, idempotencyKey: key });
+      if (concurrent && String(concurrent.reelId) === input.reelId) {
+        return { kind: 'existing' as const, reelId: String(concurrent.reelId), jobId: String(concurrent._id), status: String(concurrent.status) };
+      }
+      if (concurrent) return { kind: 'key_conflict' as const };
+    }
+    throw error;
+  }
+
+  const updated = await reels.updateOne(
+    { _id: reelId, workspaceId, status: reel.status, currentRevisionId: null },
+    { $set: { status: 'generating', currentJobId: jobId, updatedAt: now } },
+  );
+  if (!updated.matchedCount) {
+    await jobs.deleteOne({ _id: jobId, workspaceId });
+    return { kind: 'not_revisionable' as const };
+  }
+  return { kind: 'created' as const, reelId: input.reelId, jobId: jobId.toHexString(), status: 'queued' };
 }
 
 type ReelCursor = { date: Date; id: ObjectId };

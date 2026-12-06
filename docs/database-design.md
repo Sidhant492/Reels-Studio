@@ -326,9 +326,9 @@ The API uses the collections above as follows:
 | List voices | Synchronize environment-configured profiles and read enabled, approved voice_profiles; do not query ElevenLabs |
 | Get a media link | Read media_assets, check workspace access, and stream local media (R2 signed URLs are future work) |
 
-A generation request uses a workspace-scoped idempotency key. A repeated request returns the original job and must not start a second ElevenLabs call. The current prototype does not use an outbox or dispatch Inngest events.
+A generation request uses a workspace-scoped idempotency key. A repeated request returns the original job and dispatches the same stable Inngest event ID, while a database claim prevents a duplicate workflow from claiming the job twice. Whole-workflow automatic retries are disabled so an uncertain provider outcome does not automatically repeat a paid ElevenLabs request. There is no transactional outbox yet; a saved but undispatched job can be safely re-dispatched by retrying its request.
 
-The current prototype exposes synchronous /api/generate and /api/voices routes plus MongoDB-backed /api/reels and /api/jobs routes. The versioned voice catalog and Reel draft/list/detail/edit routes now persist through the same workspace-scoped collections. Versioned generation and the Inngest worker remain future work.
+The prototype exposes `/api/generate`, `/api/voices`, MongoDB-backed `/api/reels` and `/api/jobs`, plus versioned voice catalog, Reel draft/list/detail/edit/generate, job status, and cancellation routes. The Inngest worker is registered at `/api/inngest` and updates these same workspace-scoped collections.
 ## 7. Lifecycle, deletion, and retention
 
 - A new generation creates a new reel_revisions document and generation_jobs document. It does not overwrite a previous revision.
@@ -353,10 +353,10 @@ The current prototype exposes synchronous /api/generate and /api/voices routes p
 
 The authenticated prototype now uses MongoDB for the shared workspace, Reels, revisions, generation jobs, and media metadata. It creates workspace-scoped indexes for list/detail access, revision versioning, idempotency keys, and media lookup. Authentication data remains managed by Better Auth.
 
-The current generation request still runs synchronously in `POST /api/generate`. It creates the Reel and queued job before calling Gemini, then records the preflight result, revision snapshot, provider usage/request ID, render stage, media records, and final job/Reel status as work completes. `GET /api/jobs/:jobId` returns step progress. A job left running for more than 15 minutes is marked interrupted when queried. Inngest and automatic worker retries are not wired yet.
+Generation routes save a queued job and return after Inngest accepts the event. The worker atomically claims queued jobs, then persists named planning, preflight, synthesizing, aligning, rendering, and media-recording stages. The job stores the preflight result, revision snapshot, provider usage/request ID, media records, and final Reel/job status. `GET /api/jobs/:jobId` and `/api/v1/jobs/:jobId` return step progress; stale jobs are reconciled when queried. Automatic whole-workflow retries are disabled to avoid duplicate paid provider calls if a provider result is uncertain. Cancellation marks the job cancelled and signals Inngest; an in-flight stage can finish before cancellation takes effect.
 
 Each media_assets record includes the workspace, Reel, revision, job, media ID, content type, byte size, SHA-256 checksum, duration, and video dimensions/codec. The current storage provider is `local`; files live under the ignored `.data/generated` directory. Existing browser-saved Reels are imported into the workspace the first time Projects loads. Legacy imports have no synthetic generation job; their revision and available media are marked as imported history.
 
-The media files remain on the app host. A deployed multi-instance or serverless app must move the bytes to R2 before it can serve the same Reels reliably across instances.
+Media files and the resumable speech artifact remain on local disk. A deployed multi-instance or serverless app must move these bytes to durable object storage such as R2 and run rendering in durable remote compute before it can serve and resume the same Reels reliably across instances.
 
 Review workflow: a generated Reel enters needs_review; an owner or reviewer can approve it to ready or request changes, which returns the Reel to draft. An owner or editor can then submit a new prompt through `/api/reels/:reelId/regenerate`; the server adds the stored review comment to the prompt snapshot and creates a new immutable revision on the same Reel. The earlier revision and media remain intact.

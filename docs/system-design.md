@@ -18,15 +18,16 @@ ReelStudio turns a topic or teaching note into a short, narrated educational Ree
 
 ## 2. Current prototype
 
-The current project is a Next.js App Router application:
+The current project is a Next.js App Router application with an authenticated workspace, MongoDB persistence, and an Inngest-backed generation workflow:
 
-1. The browser submits a topic and voice selection to /api/generate.
-2. The route asks Gemini for a structured script and scene plan.
-3. ElevenLabs generates narration and character timing.
-4. The pipeline maps scene narration to audio timing and renders the portrait composition with Remotion.
-5. MP3 and MP4 files are written to public/generated.
+1. The browser creates or selects a Reel draft, then submits a generation request with an approved workspace voice profile and an idempotency key.
+2. The route saves the job and revision metadata in MongoDB, sends an event containing only workspace/Reel/job IDs, and returns 202.
+3. The Inngest function claims the queued job, loads its prompt and voice snapshot, and runs named durable steps.
+4. Gemini returns a structured script and scene plan; preflight checks the narration length before ElevenLabs is called.
+5. ElevenLabs generates narration and character timing; the pipeline maps scenes to the timing and renders the portrait composition with Remotion.
+6. Job status and media metadata are saved in MongoDB; media and intermediate speech artifacts are currently written to private local `.data` storage.
 
-The prototype runs the entire workflow inside one HTTP request. It has no persistent job state, authentication, database, or object storage; the browser holds the result in component state. Its voice endpoint returns aliases configured in environment variables rather than querying ElevenLabs. This is suitable for local experimentation, but a long render can outlive a hosted request and a failed run is difficult to resume.
+The local workflow is durable at the Inngest stage level and has persistent job status, authentication, and workspace-scoped MongoDB records. Automatic whole-workflow retries are disabled to avoid spending provider credits again after an uncertain provider response. The approved voice endpoint uses environment-configured aliases and does not query ElevenLabs. Media remains local and the renderer uses local Remotion; the app is not ready for stateless multi-instance deployment until artifacts move to durable object storage and rendering runs in suitable remote compute.
 
 ## 3. Proposed target architecture
 
@@ -83,19 +84,20 @@ These are design targets; route names can be adjusted during implementation.
 | GET /api/v1/reels | List the caller’s workspace Reels |
 | GET /api/v1/reels/:reelId | Return Reel, revisions, and authorized preview links |
 | PATCH /api/v1/reels/:reelId | Edit draft topic, audience, tone, or title |
-| POST /api/v1/reels/:reelId/generations | Create a revision and start background generation |
+| POST /api/v1/reels/:reelId/generations | Create a revision and enqueue background generation |
 | GET /api/v1/jobs/:jobId | Return stage, progress, and safe error details |
+| POST /api/v1/jobs/:jobId/cancel | Mark the job cancelled and signal Inngest |
 | GET /api/v1/voices | Return enabled, account-verified voice profiles |
 
 See docs/api-design.md for request/response schemas, errors, roles, and idempotency behavior.
 
-Generation requests return promptly with 202 Accepted and a job ID. The UI can poll the job endpoint initially; server-sent events can be considered if polling becomes noisy.
+Generation requests return promptly with 202 Accepted and a job ID. The UI polls the job endpoint. Cancellation takes effect between durable stages; an active provider/render stage can finish first. The Inngest route is `/api/inngest` and local development uses the Inngest Dev Server.
 
 ## 6. Job state
 
 Job states:
 
-queued → planning → preflight → synthesizing → aligning → rendering → uploading → succeeded
+queued → planning → preflight → synthesizing → aligning → rendering → recording_media → succeeded
 
 Terminal alternatives are failed and cancelled. A job also stores the current step, attempt number, step timestamps, and a sanitized error code/message. The Reel itself has a separate lifecycle: draft, generating, needs_review, ready, or archived.
 
@@ -110,15 +112,16 @@ Terminal alternatives are failed and cancelled. A job also stores the current st
 
 ## 8. Reliability and observability
 
-- Retry transient network, rate-limit, and rendering failures with bounded backoff. Do not retry invalid input, permission errors, or payment/plan errors.
-- Make each stage idempotent using the job ID and stage name. Persist completed stage outputs so a retry can reuse them.
+- Use a stable Inngest event ID, job-scoped idempotency, an atomic queued-job claim, and named durable steps to prevent duplicate work.
+- Automatic full-workflow retries are currently disabled because a provider timeout can leave a paid TTS request's outcome uncertain. A terminal failure requires an explicit new job; a queued dispatch can be safely retried with the original key.
+- Persist completed stage outputs so replays can reuse them. Provider APIs do not offer guaranteed exactly-once semantics when a worker stops after a provider accepts a request but before the result is saved.
 - Record per-stage duration, provider request ID, model ID, voice profile ID, byte size, and usage/cost metadata. Redact credentials and avoid unnecessary prompt logging.
 - Because MongoDB writes and Inngest event delivery are not one atomic operation, either add an outbox collection or make queued jobs discoverable by a reconciliation task.
 - Alert or surface jobs stuck beyond an agreed threshold; allow an operator to retry or cancel them.
 
 ## 9. Rollout
 
-1. **Internal MVP:** invite-only auth, one workspace, persistent jobs/revisions/assets, Inngest workflow, private R2, background Remotion rendering, status and review UI.
+1. **Internal MVP:** invite-only auth, one workspace, persistent jobs/revisions/assets, Inngest workflow, private R2, remote Remotion rendering, status and review UI. The first pieces are implemented locally; R2 and remote rendering are still required before production hosting.
 2. **Review improvements:** edit script or one scene, regenerate only the affected stages, compare revisions, and retain an approval state.
 3. **Publishing and broader product:** source citations for educational claims, social publishing, multiple workspaces, account-level voice connections, retention controls, and billing only after the internal workflow is reliable.
 

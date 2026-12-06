@@ -69,6 +69,7 @@ export default function ProjectReviewPage() {
   const [reviewMessage, setReviewMessage] = useState('');
   const [revisionTopic, setRevisionTopic] = useState('');
   const [revisionBusy, setRevisionBusy] = useState(false);
+  const [revisionCancelBusy, setRevisionCancelBusy] = useState(false);
   const [revisionPending, setRevisionPending] = useState(false);
   const [revisionJobId, setRevisionJobId] = useState<string | null>(null);
   const [revisionError, setRevisionError] = useState('');
@@ -270,6 +271,25 @@ export default function ProjectReviewPage() {
     }
   }
 
+  async function cancelRevision() {
+    if (!revisionJobId || revisionCancelBusy) return;
+    setRevisionCancelBusy(true);
+    setRevisionError('');
+    try {
+      const response = await fetch('/api/v1/jobs/' + encodeURIComponent(revisionJobId) + '/cancel', { method: 'POST' });
+      const data = await response.json() as { error?: string | { message?: string } };
+      if (!response.ok) {
+        const message = typeof data.error === 'string' ? data.error : data.error?.message;
+        throw new Error(message || 'Could not cancel this revision.');
+      }
+      setRevisionMessage('Cancellation requested. The current generation stage will stop before the next stage.');
+    } catch (cause) {
+      setRevisionError(cause instanceof Error ? cause.message : 'Could not cancel this revision.');
+    } finally {
+      setRevisionCancelBusy(false);
+    }
+  }
+
   async function submitRevision() {
     if (!project || revisionBusy) return;
     setRevisionBusy(true);
@@ -326,6 +346,10 @@ export default function ProjectReviewPage() {
         if (existingRequest && data.status !== 'failed' && data.status !== 'cancelled') {
           keepRequest(typeof data.jobId === 'string' ? data.jobId : undefined);
           setRevisionMessage('This revision already exists. We’re checking its status and will refresh the Reel when it is ready.');
+        } else if (data.error === 'JOB_DISPATCH_FAILED' && typeof data.jobId === 'string') {
+          keepRequest(data.jobId);
+          setRevisionError('The revision is saved but the workflow could not be queued. Retry to dispatch this same job.');
+          setRevisionMessage('Revision is waiting to be queued.');
         } else {
           clearRequest();
           if (existingRequest && data.status === 'failed') {
@@ -341,6 +365,12 @@ export default function ProjectReviewPage() {
             ? 'The revision failed. You can submit again to create another revision.'
             : data.message || data.error || 'Could not generate the revised Reel.');
         }
+        return;
+      }
+
+      if (response.status === 202 && typeof data.jobId === 'string') {
+        keepRequest(data.jobId);
+        setRevisionMessage('The revised Reel is queued. We’ll refresh it here when generation is complete.');
         return;
       }
 
@@ -424,9 +454,14 @@ export default function ProjectReviewPage() {
                   />
                   <p className="review-helper">This creates a new version and preserves the previous video and reviewer note.</p>
                   <div className="review-actions">
-                    <button className="primary-button" type="button" onClick={() => void submitRevision()} disabled={revisionBusy || (!revisionPending && revisionTopic.trim().length < 4)}>
-                      {revisionBusy ? 'Generating revision…' : revisionPending ? 'Retry same revision' : 'Generate revised Reel'}
+                    <button className="primary-button" type="button" onClick={() => void submitRevision()} disabled={revisionBusy || Boolean(revisionJobId) || (!revisionPending && revisionTopic.trim().length < 4)}>
+                      {revisionBusy ? 'Queueing revision…' : revisionJobId ? 'Revision in progress' : revisionPending ? 'Retry same revision' : 'Generate revised Reel'}
                     </button>
+                    {revisionPending && revisionJobId && (
+                      <button className="secondary-button" type="button" onClick={() => void cancelRevision()} disabled={revisionCancelBusy}>
+                        {revisionCancelBusy ? 'Cancelling…' : 'Cancel revision'}
+                      </button>
+                    )}
                   </div>
                   {revisionMessage && <p className="review-success" role="status">{revisionMessage}</p>}
                   {revisionError && <p className="auth-error" role="alert">{revisionError}</p>}

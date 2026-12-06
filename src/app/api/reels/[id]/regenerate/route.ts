@@ -1,10 +1,9 @@
 import { NextResponse } from 'next/server';
-import { generateReel } from '@/lib/pipeline';
+import { enqueueGenerationJob } from '@/lib/generation-workflow';
 import { createRevisionGenerationRecords, getWorkspaceReel } from '@/lib/reel-repository';
 import { getWorkspaceAccess, hasTrustedRequestOrigin, workspaceAccessError } from '@/lib/workspace';
 
 export const runtime = 'nodejs';
-export const maxDuration = 300;
 
 type RouteContext = { params: Promise<{ id: string }> };
 
@@ -66,27 +65,38 @@ export async function POST(request: Request, context: RouteContext) {
         const existing = await getWorkspaceReel(access.context.workspace.id, records.reelId);
         if (existing) return NextResponse.json(existing);
       }
+      if (records.status === 'queued' || records.status === 'running') {
+        try {
+          await enqueueGenerationJob({ workspaceId: access.context.workspace.id, reelId: records.reelId, jobId: records.jobId });
+        } catch {
+          return NextResponse.json({
+            error: 'JOB_DISPATCH_FAILED',
+            message: 'The revision is saved but could not be queued. Retry this same request to dispatch it safely.',
+            reelId: records.reelId,
+            jobId: records.jobId,
+            status: records.status,
+          }, { status: 503 });
+        }
+      }
       return NextResponse.json(
         { error: 'GENERATION_ALREADY_EXISTS', message: 'This revision request already exists.', reelId: records.reelId, jobId: records.jobId, status: records.status },
         { status: 409 },
       );
     }
 
-    const reel = await generateReel({
-      topic: records.topic,
-      audience: records.audience,
-      tone: records.tone,
-      voiceId: records.providerVoiceId,
-      voiceSelection: records.voiceSelection,
-      revisionInstructions: records.revisionInstructions,
-      userId: access.context.user.id,
-      workspaceId: access.context.workspace.id,
-      reelId: records.reelId,
-      jobId: records.jobId,
-    });
-    return NextResponse.json(reel, { status: 201 });
-  } catch (error) {
-    const message = error instanceof Error ? error.message : 'Reel revision generation failed.';
-    return NextResponse.json({ error: 'GENERATION_FAILED', message, reelId: id }, { status: 502 });
+    try {
+      await enqueueGenerationJob({ workspaceId: access.context.workspace.id, reelId: records.reelId, jobId: records.jobId });
+    } catch {
+      return NextResponse.json({
+        error: 'JOB_DISPATCH_FAILED',
+        message: 'The revision is saved but could not be queued. Retry this same request to dispatch it safely.',
+        reelId: records.reelId,
+        jobId: records.jobId,
+        status: 'queued',
+      }, { status: 503 });
+    }
+    return NextResponse.json({ reelId: records.reelId, jobId: records.jobId, status: 'queued' }, { status: 202 });
+  } catch {
+    return NextResponse.json({ error: 'GENERATION_UNAVAILABLE', message: 'Could not create the revision generation job.', reelId: id }, { status: 503 });
   }
 }
