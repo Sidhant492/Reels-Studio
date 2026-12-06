@@ -348,13 +348,22 @@ button, a, select { -webkit-tap-highlight-color: transparent; }
 .storyboard-heading { display: flex; align-items: center; justify-content: space-between; margin-bottom: 13px; }
 .scene-count { color: var(--muted); font-size: 10px; }
 .scene-list { margin: 0; padding: 0; list-style: none; border: 1px solid #e8e8ed; border-radius: 13px; }
-.scene-list li { display: flex; align-items: center; gap: 12px; min-height: 58px; padding: 9px 12px; }
+.scene-list li { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; min-height: 58px; padding: 9px 12px; }
 .scene-list li + li { border-top: 1px solid #e8e8ed; }
 .scene-index { flex: 0 0 27px; color: #6e6e73; font-size: 10px; font-variant-numeric: tabular-nums; }
-.scene-copy { display: grid; min-width: 0; gap: 3px; }
+.scene-copy { display: grid; flex: 1; min-width: 0; gap: 3px; }
 .scene-copy strong { overflow: hidden; color: #1d1d1f; font-size: 11px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .scene-copy span { overflow: hidden; color: var(--muted); font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
 .scene-time { margin-left: auto; color: var(--muted); font-size: 10px; white-space: nowrap; }
+.scene-edit-trigger { padding: 6px 9px; border: 1px solid #e2e2e7; border-radius: 7px; color: #424245; background: #fff; font: inherit; font-size: 9px; cursor: pointer; }
+.scene-edit-trigger:hover { border-color: #b7c8e5; color: #06c; }
+.scene-edit-panel { display: grid; flex: 1 0 100%; gap: 10px; padding: 13px; border: 1px solid #e8e8ed; border-radius: 10px; background: #fafafa; }
+.scene-edit-panel label { display: grid; gap: 5px; color: #424245; font-size: 10px; font-weight: 600; }
+.scene-edit-panel label span { color: #86868b; font-size: 9px; font-weight: 400; }
+.scene-edit-panel input, .scene-edit-panel textarea, .scene-edit-panel select { width: 100%; min-height: 36px; padding: 8px 10px; border: 1px solid #d2d2d7; border-radius: 7px; color: #1d1d1f; background: #fff; font: inherit; font-size: 10px; }
+.scene-edit-panel textarea { min-height: 60px; resize: vertical; }
+.scene-edit-panel :disabled { opacity: .65; }
+.scene-edit-panel .review-actions { margin-top: 0; }
 
 .error-box { margin-top: 11px; padding: 11px 12px; border: 1px solid #f1c6c2; border-radius: 10px; color: var(--error); background: #fff8f7; font-size: 11px; line-height: 1.5; }
 

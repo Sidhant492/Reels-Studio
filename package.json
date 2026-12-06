@@ -8,12 +8,16 @@
     "build": "next build",
     "start": "next start",
     "typecheck": "tsc --noEmit",
-    "remotion:studio": "remotion studio src/remotion/index.ts"
+    "remotion:studio": "remotion studio src/remotion/index.ts",
+    "remotion:sandbox:snapshot": "node scripts/create-remotion-sandbox-snapshot.mjs"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.1185.0",
+    "@aws-sdk/s3-request-presigner": "^3.1185.0",
     "@better-auth/mongo-adapter": "^1.7.29",
     "@remotion/bundler": "4.0.548",
     "@remotion/renderer": "4.0.548",
+    "@vercel/sandbox": "^3.9.1",
     "better-auth": "^1.7.29",
     "inngest": "^4.27.0",
     "mongodb": "^6.22.0",
@@ -30,6 +34,6 @@
     "typescript": "^5.0.0"
   },
   "engines": {
-    "node": ">=20.0.0"
+    "node": ">=20.19.0"
   }
 }

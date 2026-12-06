@@ -22,7 +22,15 @@ function formattedDate(date: string) {
   return Number.isNaN(value.getTime()) ? 'Date unavailable' : new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium' }).format(value);
 }
 
-type PendingRevisionRequest = { idempotencyKey: string; topic: string; jobId?: string };
+type SceneVisualEdit = {
+  sceneId: string;
+  heading: string;
+  onScreenText: string;
+  visualType: 'process' | 'cycle' | 'compare' | 'concept';
+  visualLabels: string[];
+};
+type PendingRevisionRequest = { idempotencyKey: string; topic: string; jobId?: string; sceneEdit?: SceneVisualEdit };
+type SceneEditForm = Omit<SceneVisualEdit, 'visualLabels'> & { visualLabelsText: string };
 
 function revisionRequestStorageKey(reelId: string) {
   const userId = document.querySelector<HTMLElement>('.app-shell')?.dataset.userId || 'unknown-user';
@@ -35,13 +43,27 @@ function readPendingRevisionRequest(reelId: string): PendingRevisionRequest | nu
     if (!raw) return null;
     const value = JSON.parse(raw) as Partial<PendingRevisionRequest>;
     const jobId = value.jobId;
+    const edit = value.sceneEdit as Partial<SceneVisualEdit> | undefined;
+    const validEdit = !edit || (
+      typeof edit.sceneId === 'string' && /^scene-\d{1,2}$/.test(edit.sceneId)
+      && typeof edit.heading === 'string' && edit.heading.length >= 1 && edit.heading.length <= 100
+      && typeof edit.onScreenText === 'string' && edit.onScreenText.length >= 1 && edit.onScreenText.length <= 160
+      && ['process', 'cycle', 'compare', 'concept'].includes(String(edit.visualType))
+      && Array.isArray(edit.visualLabels) && edit.visualLabels.length >= 2 && edit.visualLabels.length <= 4
+      && edit.visualLabels.every((label) => typeof label === 'string' && label.length >= 1 && label.length <= 60)
+    );
     if (typeof value.idempotencyKey !== 'string' || value.idempotencyKey.length < 16 || value.idempotencyKey.length > 128
       || typeof value.topic !== 'string' || value.topic.length < 4 || value.topic.length > 800
-      || (jobId !== undefined && (typeof jobId !== 'string' || !/^[0-9a-f]{24}$/i.test(jobId)))) {
+      || (jobId !== undefined && (typeof jobId !== 'string' || !/^[0-9a-f]{24}$/i.test(jobId))) || !validEdit) {
       sessionStorage.removeItem(revisionRequestStorageKey(reelId));
       return null;
     }
-    return { idempotencyKey: value.idempotencyKey, topic: value.topic, ...(jobId ? { jobId } : {}) };
+    return {
+      idempotencyKey: value.idempotencyKey,
+      topic: value.topic,
+      ...(jobId ? { jobId } : {}),
+      ...(edit ? { sceneEdit: edit as SceneVisualEdit } : {}),
+    };
   } catch {
     return null;
   }
@@ -74,6 +96,8 @@ export default function ProjectReviewPage() {
   const [revisionJobId, setRevisionJobId] = useState<string | null>(null);
   const [revisionError, setRevisionError] = useState('');
   const [revisionMessage, setRevisionMessage] = useState('');
+  const [sceneEditForm, setSceneEditForm] = useState<SceneEditForm | null>(null);
+  const [sceneEditBusy, setSceneEditBusy] = useState(false);
   const pendingRevisionRef = useRef<PendingRevisionRequest | null>(null);
   const isSample = params.id === 'sample';
 
@@ -106,6 +130,7 @@ export default function ProjectReviewPage() {
           if (pendingRevision) {
             pendingRevisionRef.current = pendingRevision;
             setRevisionTopic(pendingRevision.topic);
+            if (pendingRevision.sceneEdit) setSceneEditForm({ ...pendingRevision.sceneEdit, visualLabelsText: pendingRevision.sceneEdit.visualLabels.join(', ') });
             setRevisionPending(true);
             setRevisionJobId(pendingRevision.jobId || null);
           } else {
@@ -121,6 +146,7 @@ export default function ProjectReviewPage() {
           if (pendingRevision) {
             pendingRevisionRef.current = pendingRevision;
             setRevisionTopic(pendingRevision.topic);
+            if (pendingRevision.sceneEdit) setSceneEditForm({ ...pendingRevision.sceneEdit, visualLabelsText: pendingRevision.sceneEdit.visualLabels.join(', ') });
             setRevisionPending(true);
             setRevisionJobId(pendingRevision.jobId || null);
           } else {
@@ -180,6 +206,7 @@ export default function ProjectReviewPage() {
           setProject(updatedProject);
           if (updatedProject.topic) setRevisionTopic(updatedProject.topic);
           clearPendingRequest();
+          setSceneEditForm(null);
           setRevisionError(updatedProject?.status === 'failed'
             ? 'The previous job record was missing, so the Reel was marked failed. You can submit a new revision.'
             : 'The previous revision job could not be found. Refresh the Reel and retry if it is still awaiting changes.');
@@ -195,6 +222,7 @@ export default function ProjectReviewPage() {
             return;
           }
           clearPendingRequest();
+          setSceneEditForm(null);
           setProject(updatedProject);
           setRevisionTopic(updatedProject.topic || '');
           setRevisionError('');
@@ -207,6 +235,7 @@ export default function ProjectReviewPage() {
           if (cancelled || !isCurrentJob()) return;
           if (updatedProject) setProject(updatedProject);
           clearPendingRequest();
+          setSceneEditForm(null);
           setRevisionError(`The previous revision ${data.job.status}. You can submit again to generate a new revision.`);
           return;
         }
@@ -228,6 +257,7 @@ export default function ProjectReviewPage() {
 
   const canReview = role === 'owner' || role === 'reviewer';
   const canGenerateRevision = role === 'owner' || role === 'editor';
+  const canEditScenes = Boolean(project?.revisionId && canGenerateRevision && project.status !== 'generating' && !revisionPending && !revisionBusy && !sceneEditBusy);
   const reviewStatus = project?.review?.status || 'pending';
   const reviewable = project ? ['needs_review', 'ready'].includes(project.status || '') : false;
   const hasRequestedFeedback = reviewStatus === 'changes_requested'
@@ -291,7 +321,7 @@ export default function ProjectReviewPage() {
   }
 
   async function submitRevision() {
-    if (!project || revisionBusy) return;
+    if (!project || revisionBusy || sceneEditBusy) return;
     setRevisionBusy(true);
     setRevisionError('');
     setRevisionMessage('');
@@ -383,6 +413,124 @@ export default function ProjectReviewPage() {
       setRevisionBusy(false);
     }
   }
+
+  function beginSceneEdit(scene: SavedProject['scenes'][number]) {
+    if (!scene.sceneId || !canEditScenes || revisionBusy) return;
+    setRevisionError('');
+    setRevisionMessage('');
+    setSceneEditForm({
+      sceneId: scene.sceneId,
+      heading: scene.heading,
+      onScreenText: scene.onScreenText || '',
+      visualType: (['process', 'cycle', 'compare', 'concept'].includes(scene.visualType || '') ? scene.visualType : 'concept') as SceneVisualEdit['visualType'],
+      visualLabelsText: (scene.visualLabels || []).join(', '),
+    });
+  }
+
+  function updateSceneEditForm(changes: Partial<SceneEditForm>) {
+    setSceneEditForm((current) => current ? { ...current, ...changes } : current);
+  }
+
+  async function submitSceneEdit() {
+    if (!project?.revisionId || !sceneEditForm || sceneEditBusy) return;
+    setSceneEditBusy(true);
+    setRevisionError('');
+    setRevisionMessage('');
+    const form = sceneEditForm;
+    const sceneEdit: SceneVisualEdit = {
+      sceneId: form.sceneId,
+      heading: form.heading.trim(),
+      onScreenText: form.onScreenText.trim(),
+      visualType: form.visualType,
+      visualLabels: form.visualLabelsText.split(',').map((label) => label.trim()).filter(Boolean),
+    };
+    if (sceneEdit.heading.length < 1 || sceneEdit.heading.length > 100 || sceneEdit.onScreenText.length < 1 || sceneEdit.onScreenText.length > 160
+      || sceneEdit.visualLabels.length < 2 || sceneEdit.visualLabels.length > 4
+      || sceneEdit.visualLabels.some((label) => label.length > 60)) {
+      setRevisionError('Use a heading, on-screen caption, and 2–4 visual labels (each up to 60 characters).');
+      setSceneEditBusy(false);
+      return;
+    }
+
+    let pending = pendingRevisionRef.current || readPendingRevisionRequest(project.id);
+    if (!pending) {
+      pending = { idempotencyKey: crypto.randomUUID(), topic: project.topic || 'Scene visual revision', sceneEdit };
+      pendingRevisionRef.current = pending;
+      writePendingRevisionRequest(project.id, pending);
+    } else if (!pending.sceneEdit) {
+      setRevisionError('Another revision request is still pending. Finish or cancel it before editing a scene.');
+      setSceneEditBusy(false);
+      return;
+    }
+    const current = pending;
+    const keepRequest = (jobId?: string) => {
+      const next = { ...current, ...(jobId ? { jobId } : {}) };
+      pendingRevisionRef.current = next;
+      writePendingRevisionRequest(project.id, next);
+      setRevisionJobId(next.jobId || null);
+      setRevisionPending(true);
+    };
+    const clearRequest = () => {
+      pendingRevisionRef.current = null;
+      writePendingRevisionRequest(project.id, null);
+      setRevisionJobId(null);
+      setRevisionPending(false);
+    };
+
+    try {
+      let response: Response;
+      try {
+        response = await fetch(
+          `/api/v1/reels/${encodeURIComponent(project.id)}/revisions/${encodeURIComponent(project.revisionId)}/scenes/${encodeURIComponent(sceneEdit.sceneId)}/render`,
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', 'Idempotency-Key': current.idempotencyKey },
+            body: JSON.stringify({
+              heading: current.sceneEdit?.heading || sceneEdit.heading,
+              onScreenText: current.sceneEdit?.onScreenText || sceneEdit.onScreenText,
+              visualType: current.sceneEdit?.visualType || sceneEdit.visualType,
+              visualLabels: current.sceneEdit?.visualLabels || sceneEdit.visualLabels,
+            }),
+          },
+        );
+      } catch {
+        keepRequest();
+        setRevisionError('Connection lost before the scene render was confirmed. Retry this same scene request.');
+        return;
+      }
+
+      const data = await response.json().catch(() => ({})) as Record<string, any>;
+      if (response.status === 202 && typeof data.jobId === 'string') {
+        keepRequest(data.jobId);
+        setRevisionMessage('The visual-only revision is queued. The saved narration will be reused.');
+        return;
+      }
+      if (response.status === 409 || response.status === 503) {
+        const details = data.error?.details as Record<string, unknown> | undefined;
+        const jobId = typeof details?.jobId === 'string' ? details.jobId : undefined;
+        const status = typeof details?.status === 'string' ? details.status : '';
+        if (jobId && ['queued', 'running'].includes(status)) {
+          keepRequest(jobId);
+          setRevisionMessage('This scene render already exists. We’re checking its status.');
+          return;
+        }
+      }
+      if (!response.ok) {
+        clearRequest();
+        const message = typeof data.error === 'string' ? data.error : data.error?.message;
+        throw new Error(message || 'Could not queue the scene render.');
+      }
+      clearRequest();
+      const updatedProject = (data.reel || data) as SavedProject;
+      setProject(updatedProject);
+      setSceneEditForm(null);
+      setRevisionMessage('The edited scene is ready for review.');
+    } catch (cause) {
+      setRevisionError(cause instanceof Error ? cause.message : 'Could not save the scene revision.');
+    } finally {
+      setSceneEditBusy(false);
+    }
+  }
   return (
     <>
       <div className="breadcrumb-row"><Link href="/projects"><span aria-hidden="true">‹</span> All projects</Link><span>{isSample ? 'DESIGN PREVIEW' : 'REEL REVIEW'}</span></div>
@@ -454,7 +602,7 @@ export default function ProjectReviewPage() {
                   />
                   <p className="review-helper">This creates a new version and preserves the previous video and reviewer note.</p>
                   <div className="review-actions">
-                    <button className="primary-button" type="button" onClick={() => void submitRevision()} disabled={revisionBusy || Boolean(revisionJobId) || (!revisionPending && revisionTopic.trim().length < 4)}>
+                    <button className="primary-button" type="button" onClick={() => void submitRevision()} disabled={revisionBusy || sceneEditBusy || Boolean(revisionJobId) || (!revisionPending && revisionTopic.trim().length < 4)}>
                       {revisionBusy ? 'Queueing revision…' : revisionJobId ? 'Revision in progress' : revisionPending ? 'Retry same revision' : 'Generate revised Reel'}
                     </button>
                     {revisionPending && revisionJobId && (
@@ -508,6 +656,30 @@ export default function ProjectReviewPage() {
                     <span className="scene-index">{String(index + 1).padStart(2, '0')}</span>
                     <div className="scene-copy"><strong>{scene.heading}</strong><span>{scene.onScreenText || scene.narration}</span></div>
                     <span className="scene-time">~{Math.max(1, Math.round(scene.endSeconds - scene.startSeconds))} sec</span>
+                    {canEditScenes && scene.sceneId && (
+                      <button className="scene-edit-trigger" type="button" onClick={() => beginSceneEdit(scene)}>
+                        {sceneEditForm?.sceneId === scene.sceneId ? 'Editing' : 'Edit visuals'}
+                      </button>
+                    )}
+                    {sceneEditForm && sceneEditForm.sceneId === scene.sceneId && (
+                      <div className="scene-edit-panel">
+                        <label>Scene heading<input value={sceneEditForm.heading} maxLength={100} disabled={revisionPending} onChange={(event) => updateSceneEditForm({ heading: event.target.value })} /></label>
+                        <label>On-screen caption<textarea value={sceneEditForm.onScreenText} maxLength={160} disabled={revisionPending} onChange={(event) => updateSceneEditForm({ onScreenText: event.target.value })} /></label>
+                        <label>Visual layout<select value={sceneEditForm.visualType} disabled={revisionPending} onChange={(event) => updateSceneEditForm({ visualType: event.target.value as SceneVisualEdit['visualType'] })}>
+                          <option value="process">Process</option><option value="cycle">Cycle</option><option value="compare">Compare</option><option value="concept">Concept</option>
+                        </select></label>
+                        <label>Visual labels <span>Separate labels with commas</span><input value={sceneEditForm.visualLabelsText} disabled={revisionPending} onChange={(event) => updateSceneEditForm({ visualLabelsText: event.target.value })} /></label>
+                        <p className="review-helper">Narration and timing stay unchanged; only this visual storyboard is rendered again.</p>
+                        <div className="review-actions">
+                          <button className="secondary-button" type="button" onClick={() => setSceneEditForm(null)} disabled={sceneEditBusy || revisionPending}>Close</button>
+                          <button className="primary-button" type="button" onClick={() => void submitSceneEdit()} disabled={sceneEditBusy || revisionBusy || Boolean(revisionJobId)}>
+                            {sceneEditBusy ? 'Queueing…' : revisionPending ? 'Retry same scene render' : 'Render updated scene'}
+                          </button>
+                        </div>
+                        {revisionMessage && revisionPending && pendingRevisionRef.current?.sceneEdit?.sceneId === scene.sceneId && <p className="review-success" role="status">{revisionMessage}</p>}
+                        {revisionError && pendingRevisionRef.current?.sceneEdit?.sceneId === scene.sceneId && <p className="auth-error" role="alert">{revisionError}</p>}
+                      </div>
+                    )}
                   </li>
                 ))}
               </ol>

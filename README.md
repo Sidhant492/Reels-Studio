@@ -4,11 +4,11 @@ Internal tool for turning an educational topic into a reviewed, narrated 9:16 Re
 
 ## Requirements
 
-- Node.js 20+
+- Node.js 20.19+ (the current Vercel Sandbox and AWS SDK dependencies require a recent Node 20 release)
 - MongoDB configured for the app’s Better Auth setup
 - Gemini API key
 - ElevenLabs API key and configured Indian English voice IDs
-- Enough local memory and disk space for Remotion rendering
+- For local rendering, enough memory and disk space for Remotion and its browser renderer
 
 ## Run locally
 
@@ -26,7 +26,9 @@ Local development explicitly uses Inngest Dev Server mode. The app returns `202 
 - Gemini creates a structured script and storyboard, and the server checks the narration length before any ElevenLabs call. It allows one Gemini-only rewrite if the word count is outside the target range.
 - ElevenLabs is called once per generation job. Automatic Inngest retries are disabled to avoid repeating a provider call when its outcome is uncertain. A failed job can be inspected and a fresh generation explicitly requested.
 - Narration timing drives captions and scene animation. Remotion renders a portrait MP4; audio and video metadata are saved to MongoDB.
-- Generated files and intermediate speech artifacts are stored on local disk under `.data/`. This supports local development, but the app is not ready for stateless or multi-instance hosting until artifacts and rendered media move to private object storage such as R2.
+- Local development stores media under `.data/`. Vercel/production requires a private Cloudflare R2 bucket and all four `R2_*` values in `.env.local` or the deployment environment. The existing authenticated `/api/media/:id` route checks workspace membership, then redirects to a five-minute R2 signed URL. `GET /api/v1/reels/:reelId/assets/:assetId/url` returns a short-lived URL for R2 assets; local assets remain behind the authenticated app route.
+- In `auto` mode local development renders on the app host, while Vercel/production uses an ephemeral Vercel Sandbox with Node 22. The sandbox installs the pinned Remotion renderer before private render inputs are copied, then disables network access for the render. For repeat renders, link the project and authenticate with Vercel Sandbox, run `npm run remotion:sandbox:snapshot`, and set the printed `REMOTION_SANDBOX_SNAPSHOT_ID` in deployment/local environment; this skips package and browser setup per render. Snapshots expire after 30 days and should be rebuilt when the Remotion version changes. Without a snapshot ID the renderer provisions the sandbox on demand.
+- Reviewer-approved scripts and storyboards are saved as immutable revisions. Editors can change a scene's heading, caption, layout, and visual labels; scene-only jobs reuse the saved script, narration audio, and timings, and render a new video revision without calling Gemini or ElevenLabs.
 
 ## Useful commands
 
@@ -35,4 +37,4 @@ Local development explicitly uses Inngest Dev Server mode. The app returns `202 
 - `npm run typecheck` — run TypeScript checks.
 - `npm run remotion:studio` — inspect Remotion compositions.
 
-No automated test suite is currently configured. Validate provider terms, data handling, quotas, and the Remotion license before broader use.
+No automated test suite is currently configured. Keep the R2 bucket private and do not place API credentials in the render sandbox. Validate provider terms, data handling, quotas, and the Remotion license before broader use.

@@ -2,6 +2,7 @@ import { createReadStream } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { Readable } from 'node:stream';
 import { getPrivateMediaPath, ensurePrivateMediaStorage } from '@/lib/media-storage';
+import { createPrivateMediaUrl } from '@/lib/r2-storage';
 import { getWorkspaceMediaAsset } from '@/lib/reel-repository';
 import { getWorkspaceAccess, workspaceAccessError } from '@/lib/workspace';
 
@@ -26,9 +27,21 @@ async function serveMedia(request: Request, context: RouteContext) {
   const kind = kindValue;
 
   try {
-    await ensurePrivateMediaStorage();
     const asset = await getWorkspaceMediaAsset(access.context.workspace.id, id, kind);
-    if (!asset || asset.storage?.provider !== 'local') return new Response('Not found.', { status: 404 });
+    if (!asset) return new Response('Not found.', { status: 404 });
+    if (asset.storage?.provider === 'r2' && typeof asset.storage.objectKey === 'string') {
+      const signed = await createPrivateMediaUrl(asset.storage.objectKey);
+      return new Response(null, {
+        status: 307,
+        headers: {
+          location: signed.url,
+          'cache-control': 'private, no-store',
+          'referrer-policy': 'no-referrer',
+        },
+      });
+    }
+    if (asset.storage?.provider !== 'local') return new Response('Not found.', { status: 404 });
+    await ensurePrivateMediaStorage();
     const filePath = getPrivateMediaPath(asset.mediaId, kind);
     if (!filePath) return new Response('Not found.', { status: 404 });
     const file = await stat(filePath);

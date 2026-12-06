@@ -1,11 +1,13 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { bundle } from '@remotion/bundler';
 import { renderMedia, selectComposition } from '@remotion/renderer';
 import { createReelPlan } from './gemini';
 import { synthesizeSpeech } from './elevenlabs';
 import { ensurePrivateMediaStorage, getGenerationArtifactDirectory } from './media-storage';
+import { downloadPrivateMediaObject } from './r2-storage';
+import { renderInVercelSandbox, shouldUseVercelSandbox } from './sandbox-renderer';
 import {
   completeGeneration,
   createMediaAssetRecords,
@@ -32,10 +34,40 @@ export type ReelGenerationInput = {
   reelId: string;
   jobId: string;
   mediaId?: string;
+  mode?: 'full' | 'render_only';
+  renderOnly?: {
+    revisionId: string;
+    title: string;
+    script: string;
+    scenes: TimedScene[];
+    durationSeconds: number;
+    audioAsset: { mediaId: string; provider: string; objectKey: string | null };
+  };
 };
 
 export type DurableStepRunner = <T>(id: string, operation: () => Promise<T>) => Promise<T>;
 type SpeechArtifact = { audioBase64: string; alignment: Alignment; requestId?: string };
+
+async function renderBundledVideo(input: {
+  renderPublicDir: string;
+  inputProps: { title: string; scenes: TimedScene[]; audioSrc: string; durationSeconds: number };
+  outputPath: string;
+}) {
+  const serveUrl = await bundle({ entryPoint: path.join(process.cwd(), 'src', 'remotion', 'index.ts'), publicDir: input.renderPublicDir });
+  if (shouldUseVercelSandbox()) {
+    await renderInVercelSandbox({ bundleDirectory: serveUrl, inputProps: input.inputProps, outputPath: input.outputPath });
+    return;
+  }
+  const composition = await selectComposition({ serveUrl, id: 'EducationalReel', inputProps: input.inputProps });
+  await renderMedia({
+    composition,
+    serveUrl,
+    codec: 'h264',
+    outputLocation: input.outputPath,
+    inputProps: input.inputProps,
+    audioCodec: 'aac',
+  });
+}
 
 function timeAt(alignment: Alignment, characterIndex: number, edge: 'start' | 'end'): number {
   const times = edge === 'start' ? alignment.character_start_times_seconds : alignment.character_end_times_seconds;
@@ -90,6 +122,75 @@ export async function generateReel(input: ReelGenerationInput, stepRunner?: Dura
     await mkdir(renderAssetsDir, { recursive: true });
     const renderAudioPath = path.join(renderAssetsDir, mediaId + '.mp3');
     const speechArtifactPath = path.join(generationArtifactDir, 'speech.json');
+
+    if (input.mode === 'render_only') {
+      const saved = input.renderOnly;
+      if (!saved || !saved.revisionId || !saved.audioAsset.mediaId || saved.durationSeconds < 1) {
+        throw new Error('The saved scene revision is missing its audio or timing data.');
+      }
+      revisionId = saved.revisionId;
+      if (saved.audioAsset.provider === 'r2' && saved.audioAsset.objectKey) {
+        await downloadPrivateMediaObject(saved.audioAsset.objectKey, audioPath);
+      } else if (saved.audioAsset.provider === 'local') {
+        const sourceAudioPath = path.join(privateDir, `${saved.audioAsset.mediaId}.mp3`);
+        await copyFile(sourceAudioPath, audioPath);
+      } else {
+        throw new Error('The saved narration asset uses an unsupported storage provider.');
+      }
+      await copyFile(audioPath, renderAudioPath);
+      const inputProps = {
+        title: saved.title,
+        scenes: saved.scenes,
+        audioSrc: 'generated/' + mediaId + '.mp3',
+        durationSeconds: saved.durationSeconds,
+      };
+
+      await runStep('generation-rendering', async () => {
+        await beginStep('rendering');
+        await renderBundledVideo({ renderPublicDir, inputProps, outputPath: videoPath });
+        await finishStep('rendering');
+      });
+
+      const assets = await runStep('generation-recording-media', async () => {
+        await beginStep('recording_media');
+        const savedAssets = await createMediaAssetRecords({
+          workspaceId: input.workspaceId,
+          reelId: input.reelId,
+          revisionId,
+          jobId: input.jobId,
+          files: [{
+            mediaId,
+            kind: 'video',
+            filePath: videoPath,
+            contentType: 'video/mp4',
+            durationSeconds: saved.durationSeconds,
+            width: 1080,
+            height: 1920,
+            codec: 'h264',
+          }],
+        });
+        await finishStep('recording_media');
+        await completeGeneration(input.workspaceId, input.reelId, input.jobId);
+        return savedAssets;
+      });
+
+      return {
+        id: input.reelId,
+        jobId: input.jobId,
+        revisionId,
+        title: saved.title,
+        script: saved.script,
+        topic: input.topic,
+        audience: input.audience,
+        tone: input.tone,
+        scenes: saved.scenes,
+        durationSeconds: Math.round(saved.durationSeconds * 10) / 10,
+        audioUrl: `/api/media/${saved.audioAsset.mediaId}?kind=audio`,
+        videoUrl: assets.find((asset) => asset.kind === 'video')?.url || '',
+        createdAt: new Date().toISOString(),
+        status: 'needs_review',
+      };
+    }
 
     const configuredWordsPerMinute = Number(process.env.ELEVENLABS_ESTIMATED_WORDS_PER_MINUTE || 141);
 
@@ -191,16 +292,7 @@ export async function generateReel(input: ReelGenerationInput, stepRunner?: Dura
 
     await runStep('generation-rendering', async () => {
       await beginStep('rendering');
-      const serveUrl = await bundle({ entryPoint: path.join(process.cwd(), 'src', 'remotion', 'index.ts'), publicDir: renderPublicDir });
-      const composition = await selectComposition({ serveUrl, id: 'EducationalReel', inputProps });
-      await renderMedia({
-        composition,
-        serveUrl,
-        codec: 'h264',
-        outputLocation: videoPath,
-        inputProps,
-        audioCodec: 'aac',
-      });
+      await renderBundledVideo({ renderPublicDir, inputProps, outputPath: videoPath });
       await finishStep('rendering');
     });
 

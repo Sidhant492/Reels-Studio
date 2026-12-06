@@ -4,6 +4,7 @@ import { ObjectId } from 'mongodb';
 import { getMongoDb } from './mongodb';
 import type { ReelPlan, TimedScene } from './types';
 import { getPrivateMediaPath } from './media-storage';
+import { removePrivateMediaObject, uploadPrivateMedia } from './r2-storage';
 
 export const GENERATION_STEPS = [
   'planning',
@@ -323,6 +324,143 @@ export async function createRevisionGenerationRecords(input: {
   };
 }
 
+export async function createSceneRenderGenerationRecords(input: {
+  workspaceId: string;
+  userId: string;
+  reelId: string;
+  revisionId: string;
+  sceneId: string;
+  idempotencyKey: string;
+  changes: {
+    heading: string;
+    onScreenText: string;
+    visualType: 'process' | 'cycle' | 'compare' | 'concept';
+    visualLabels: string[];
+  };
+}) {
+  await ensureReelIndexes();
+  if (!ObjectId.isValid(input.reelId) || !ObjectId.isValid(input.revisionId)) return { kind: 'not_found' as const };
+  const idempotencyKey = input.idempotencyKey.trim();
+  if (!idempotencyKey || idempotencyKey.length > 128) return { kind: 'invalid_key' as const };
+
+  const db = await getMongoDb();
+  const workspaceId = toObjectId(input.workspaceId);
+  const reelId = toObjectId(input.reelId);
+  const revisionId = toObjectId(input.revisionId);
+  const jobs = db.collection('generation_jobs');
+  const existing = await jobs.findOne({ workspaceId, idempotencyKey });
+  if (existing) {
+    if (String(existing.reelId) !== input.reelId) return { kind: 'key_conflict' as const };
+    return { kind: 'existing' as const, reelId: String(existing.reelId), jobId: String(existing._id), status: String(existing.status) };
+  }
+
+  const reel = await db.collection('reels').findOne({ _id: reelId, workspaceId, currentRevisionId: revisionId });
+  if (!reel) return { kind: 'not_found' as const };
+  if (!['draft', 'failed', 'needs_review', 'ready'].includes(String(reel.status))) return { kind: 'not_revisionable' as const };
+
+  const revisions = db.collection('reel_revisions');
+  const sourceRevision = await revisions.findOne({ _id: revisionId, reelId, workspaceId });
+  if (!sourceRevision || !Array.isArray(sourceRevision.scenes)) return { kind: 'not_revisionable' as const };
+  const sourceScene = sourceRevision.scenes.find((scene: Record<string, unknown>, index: number) =>
+    String(scene.sceneId || `scene-${index + 1}`) === input.sceneId,
+  );
+  if (!sourceScene) return { kind: 'scene_not_found' as const };
+
+  const audioAsset = sourceRevision.reusedAudioAssetId
+    ? await db.collection('media_assets').findOne({ _id: sourceRevision.reusedAudioAssetId, workspaceId, reelId, kind: 'audio', deletedAt: null })
+    : await db.collection('media_assets').findOne({ workspaceId, reelId, revisionId, kind: 'audio', deletedAt: null });
+  if (!audioAsset) return { kind: 'audio_not_found' as const };
+
+  const now = new Date();
+  const jobId = new ObjectId();
+  const newRevisionId = new ObjectId();
+  const version = (await revisions.countDocuments({ workspaceId, reelId })) + 1;
+  const scenes = sourceRevision.scenes.map((scene: Record<string, any>, index: number) => {
+    if (String(scene.sceneId || `scene-${index + 1}`) !== input.sceneId) return scene;
+    return {
+      ...scene,
+      heading: input.changes.heading,
+      onScreenText: input.changes.onScreenText,
+      visualType: input.changes.visualType,
+      visualLabels: input.changes.visualLabels,
+    };
+  });
+  const revision = {
+    ...sourceRevision,
+    _id: newRevisionId,
+    version,
+    generationJobId: jobId,
+    previousRevisionId: revisionId,
+    reusedAudioAssetId: audioAsset._id,
+    scenes,
+    review: { status: 'pending', reviewedBy: null, reviewedAt: null, comment: null },
+    createdBy: input.userId,
+    createdAt: now,
+  };
+  const reusedSteps = new Set<GenerationStep>(['planning', 'preflight', 'synthesizing', 'aligning']);
+  const job = {
+    _id: jobId,
+    workspaceId,
+    reelId,
+    mediaId: randomUUID(),
+    revisionId: newRevisionId,
+    sourceRevisionId: revisionId,
+    mode: 'render_only',
+    reusedAudioAssetId: audioAsset._id,
+    requestedBy: input.userId,
+    idempotencyKey,
+    status: 'queued',
+    currentStep: null,
+    steps: GENERATION_STEPS.map((name) => ({
+      name,
+      status: reusedSteps.has(name) ? 'succeeded' : 'pending',
+      reused: reusedSteps.has(name),
+      attempts: 0,
+      startedAt: null,
+      completedAt: reusedSteps.has(name) ? now : null,
+      artifactIds: [],
+    })),
+    promptSnapshot: sourceRevision.promptSnapshot || { topic: reel.topic, audience: reel.audience, tone: reel.tone },
+    voiceProfileSnapshot: sourceRevision.voiceProfileSnapshot || {},
+    providerRequestIds: { gemini: null, elevenlabs: null },
+    usage: { geminiTokens: null, geminiPlanAttempts: null, elevenlabsCharacters: null, estimatedCost: null, currency: null },
+    preflight: sourceRevision.preflight || null,
+    error: null,
+    createdAt: now,
+    startedAt: null,
+    completedAt: null,
+    updatedAt: now,
+  };
+
+  try {
+    await jobs.insertOne(job);
+    await revisions.insertOne(revision);
+  } catch (error) {
+    await jobs.deleteOne({ _id: jobId, workspaceId }).catch(() => undefined);
+    await revisions.deleteOne({ _id: newRevisionId, workspaceId }).catch(() => undefined);
+    if (isDuplicateKey(error)) {
+      const concurrent = await jobs.findOne({ workspaceId, idempotencyKey });
+      if (concurrent && String(concurrent.reelId) === input.reelId) {
+        return { kind: 'existing' as const, reelId: String(concurrent.reelId), jobId: String(concurrent._id), status: String(concurrent.status) };
+      }
+    }
+    throw error;
+  }
+
+  const updated = await db.collection('reels').updateOne(
+    { _id: reelId, workspaceId, currentRevisionId: revisionId, status: reel.status },
+    { $set: { currentRevisionId: newRevisionId, currentJobId: jobId, status: 'generating', updatedAt: now } },
+  );
+  if (!updated.matchedCount) {
+    await Promise.all([
+      jobs.deleteOne({ _id: jobId, workspaceId }),
+      revisions.deleteOne({ _id: newRevisionId, workspaceId }),
+    ]);
+    return { kind: 'not_revisionable' as const };
+  }
+  return { kind: 'created' as const, reelId: input.reelId, jobId: jobId.toHexString(), status: 'queued', revisionId: newRevisionId.toHexString() };
+}
+
 export async function startGenerationStep(workspaceIdValue: string, jobIdValue: string, step: GenerationStep) {
   const db = await getMongoDb();
   const now = new Date();
@@ -540,33 +678,44 @@ export async function createMediaAssetRecords(input: {
   const revisionId = toObjectId(input.revisionId);
   const generationJobId = input.jobId ? toObjectId(input.jobId) : null;
   const now = new Date();
-  const assets = await Promise.all(input.files.map(async (file) => {
-    const info = await stat(file.filePath);
-    const bytes = await readFile(file.filePath);
-    const extension = file.kind === 'audio' ? 'mp3' : 'mp4';
-    return {
-      _id: new ObjectId(),
-      workspaceId,
-      reelId,
-      revisionId,
-      generationJobId,
-      mediaId: file.mediaId,
-      kind: file.kind,
-      storage: {
-        provider: 'local',
-        objectKey: `generated/${file.mediaId}.${extension}`,
-      },
-      contentType: file.contentType,
-      byteSize: info.size,
-      sha256: createHash('sha256').update(bytes).digest('hex'),
-      durationSeconds: file.durationSeconds,
-      width: file.width ?? null,
-      height: file.height ?? null,
-      codec: file.codec ?? null,
-      createdAt: now,
-      deletedAt: null,
-    };
-  }));
+  const uploadedKeys: string[] = [];
+  const assets: Array<Record<string, any>> = [];
+  try {
+    for (const file of input.files) {
+      const info = await stat(file.filePath);
+      const bytes = await readFile(file.filePath);
+      const storage = await uploadPrivateMedia({
+        filePath: file.filePath,
+        mediaId: file.mediaId,
+        kind: file.kind,
+        contentType: file.contentType,
+        byteSize: info.size,
+      });
+      if (storage.provider === 'r2') uploadedKeys.push(storage.objectKey);
+      assets.push({
+        _id: new ObjectId(),
+        workspaceId,
+        reelId,
+        revisionId,
+        generationJobId,
+        mediaId: file.mediaId,
+        kind: file.kind,
+        storage,
+        contentType: file.contentType,
+        byteSize: info.size,
+        sha256: createHash('sha256').update(bytes).digest('hex'),
+        durationSeconds: file.durationSeconds,
+        width: file.width ?? null,
+        height: file.height ?? null,
+        codec: file.codec ?? null,
+        createdAt: now,
+        deletedAt: null,
+      });
+    }
+  } catch (error) {
+    await Promise.all(uploadedKeys.map((key) => removePrivateMediaObject(key).catch(() => undefined)));
+    throw error;
+  }
 
   if (assets.length) {
     await Promise.all(assets.map((asset) => db.collection('media_assets').updateOne(
@@ -595,10 +744,15 @@ export async function createMediaAssetRecords(input: {
 
 export async function deleteMediaAssetRecordsForJob(workspaceIdValue: string, jobIdValue: string) {
   const db = await getMongoDb();
-  await db.collection('media_assets').deleteMany({
+  const filter = {
     workspaceId: toObjectId(workspaceIdValue),
     generationJobId: toObjectId(jobIdValue),
-  });
+  };
+  const assets = await db.collection('media_assets').find(filter).toArray();
+  await Promise.all(assets
+    .filter((asset) => asset.storage?.provider === 'r2' && typeof asset.storage.objectKey === 'string')
+    .map((asset) => removePrivateMediaObject(asset.storage.objectKey).catch(() => undefined)));
+  await db.collection('media_assets').deleteMany(filter);
 }
 
 export async function completeGeneration(workspaceIdValue: string, reelIdValue: string, jobIdValue: string) {
@@ -749,6 +903,53 @@ export async function getWorkspaceGenerationInput(workspaceIdValue: string, jobI
 
   const prompt = job.promptSnapshot || {};
   const voice = job.voiceProfileSnapshot || {};
+  if (job.mode === 'render_only') {
+    if (!ObjectId.isValid(String(job.revisionId || '')) || !ObjectId.isValid(String(job.reusedAudioAssetId || ''))) {
+      throw new Error('Scene render job is missing its saved revision or audio reference.');
+    }
+    const [revision, audioAsset] = await Promise.all([
+      db.collection('reel_revisions').findOne({ _id: job.revisionId, reelId: reel._id, workspaceId }),
+      db.collection('media_assets').findOne({ _id: job.reusedAudioAssetId, reelId: reel._id, workspaceId, kind: 'audio', deletedAt: null }),
+    ]);
+    if (!revision || !audioAsset || !Array.isArray(revision.scenes)) {
+      throw new Error('Scene render job could not load its saved storyboard and narration.');
+    }
+    const scenes = revision.scenes.map((scene: Record<string, any>, index: number) => ({
+      heading: String(scene.heading || ''),
+      narration: String(scene.narration || ''),
+      onScreenText: String(scene.onScreenText || ''),
+      visualType: scene.visualType,
+      visualLabels: Array.isArray(scene.visualLabels) ? scene.visualLabels : [],
+      sceneId: String(scene.sceneId || `scene-${index + 1}`),
+      startSeconds: Number(scene.startSeconds || 0),
+      endSeconds: Number(scene.endSeconds || 0),
+    })) as TimedScene[];
+    return {
+      topic: String(prompt.topic || reel.topic || ''),
+      audience: String(prompt.audience || reel.audience || DEFAULT_AUDIENCE),
+      tone: String(prompt.tone || reel.tone || DEFAULT_TONE),
+      voiceId: typeof voice.providerVoiceId === 'string' ? voice.providerVoiceId : '',
+      voiceSelection: typeof voice.profileKey === 'string' ? voice.profileKey : '',
+      userId: String(job.requestedBy),
+      workspaceId: workspaceIdValue,
+      reelId: String(job.reelId),
+      jobId: jobIdValue,
+      mediaId: String(job.mediaId),
+      mode: 'render_only' as const,
+      renderOnly: {
+        revisionId: String(revision._id),
+        title: String(revision.title || reel.title || 'Untitled Reel'),
+        script: String(revision.script || ''),
+        scenes,
+        durationSeconds: Number(revision.actualDurationSeconds || 0),
+        audioAsset: {
+          mediaId: String(audioAsset.mediaId),
+          provider: String(audioAsset.storage?.provider || 'local'),
+          objectKey: typeof audioAsset.storage?.objectKey === 'string' ? audioAsset.storage.objectKey : null,
+        },
+      },
+    };
+  }
   if (typeof prompt.topic !== 'string' || typeof prompt.audience !== 'string' || typeof prompt.tone !== 'string'
     || typeof voice.providerVoiceId !== 'string' || typeof voice.profileKey !== 'string') {
     throw new Error('Generation job is missing its saved prompt or voice settings.');
@@ -765,6 +966,7 @@ export async function getWorkspaceGenerationInput(workspaceIdValue: string, jobI
     reelId: String(job.reelId),
     jobId: jobIdValue,
     mediaId: String(job.mediaId),
+    mode: 'full' as const,
   };
 }
 
@@ -1226,7 +1428,9 @@ function serializeReel(reel: Record<string, any>, revision: Record<string, any> 
   const currentRevisionAssets = currentRevisionId
     ? activeAssets.filter((asset) => String(asset.revisionId) === currentRevisionId)
     : [];
-  const audio = currentRevisionAssets.find((asset) => asset.kind === 'audio');
+  const reusedAudioId = revision?.reusedAudioAssetId ? String(revision.reusedAudioAssetId) : null;
+  const audio = currentRevisionAssets.find((asset) => asset.kind === 'audio')
+    || (reusedAudioId ? activeAssets.find((asset) => String(asset._id) === reusedAudioId && asset.kind === 'audio') : undefined);
   const video = currentRevisionAssets.find((asset) => asset.kind === 'video');
   const mediaReports = activeAssets.map((asset) => ({
     id: String(asset._id),
@@ -1425,6 +1629,17 @@ export async function getWorkspaceMediaAsset(workspaceIdValue: string, mediaId: 
   });
 }
 
+export async function getWorkspaceMediaAssetById(workspaceIdValue: string, reelIdValue: string, assetIdValue: string) {
+  if (!ObjectId.isValid(reelIdValue) || !ObjectId.isValid(assetIdValue)) return null;
+  const db = await getMongoDb();
+  return db.collection('media_assets').findOne({
+    _id: toObjectId(assetIdValue),
+    workspaceId: toObjectId(workspaceIdValue),
+    reelId: toObjectId(reelIdValue),
+    deletedAt: null,
+  });
+}
+
 export async function getWorkspaceGenerationJob(workspaceIdValue: string, jobIdValue: string) {
   if (!ObjectId.isValid(jobIdValue)) return null;
   const db = await getMongoDb();
@@ -1459,6 +1674,7 @@ export async function getWorkspaceGenerationJob(workspaceIdValue: string, jobIdV
   const steps = Array.isArray(job.steps) ? job.steps.map((step: Record<string, any>) => ({
     name: step.name,
     status: step.status,
+    reused: step.reused === true,
     attempts: step.attempts,
     startedAt: isoDate(step.startedAt) || null,
     completedAt: isoDate(step.completedAt) || null,
@@ -1468,6 +1684,7 @@ export async function getWorkspaceGenerationJob(workspaceIdValue: string, jobIdV
     id: String(job._id),
     reelId: String(job.reelId),
     revisionId: job.revisionId ? String(job.revisionId) : null,
+    mode: job.mode === 'render_only' ? 'render_only' : 'full',
     status: job.status,
     currentStep: job.currentStep,
     progress: {
