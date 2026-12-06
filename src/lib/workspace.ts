@@ -51,20 +51,21 @@ export async function getWorkspaceAccess(headers: Headers): Promise<WorkspaceAcc
   }
 }
 
-export function workspaceAccessError(result: Exclude<WorkspaceAccessResult, { status: 'ok' }>) {
+export function workspaceAccessError(result: Exclude<WorkspaceAccessResult, { status: 'ok' }>, requestId?: string) {
+  const metadata = requestId ? { requestId } : {};
   if (result.status === 'setup-required') {
     return Response.json(
-      { error: 'AUTH_SETUP_REQUIRED', message: 'Authentication setup is incomplete.', missing: result.missing, issues: result.issues },
+      { error: 'AUTH_SETUP_REQUIRED', message: 'Authentication setup is incomplete.', missing: result.missing, issues: result.issues, ...metadata },
       { status: 503 },
     );
   }
   if (result.status === 'unauthenticated') {
-    return Response.json({ error: 'UNAUTHENTICATED', message: 'Sign in to continue.' }, { status: 401 });
+    return Response.json({ error: 'UNAUTHENTICATED', message: 'Sign in to continue.', ...metadata }, { status: 401 });
   }
   if (result.status === 'membership-required') {
-    return Response.json({ error: 'WORKSPACE_ACCESS_REQUIRED', message: 'This account does not have active workspace access.' }, { status: 403 });
+    return Response.json({ error: 'WORKSPACE_ACCESS_REQUIRED', message: 'This account does not have active workspace access.', ...metadata }, { status: 403 });
   }
-  return Response.json({ error: 'AUTH_UNAVAILABLE', message: 'Authentication is temporarily unavailable.' }, { status: 503 });
+  return Response.json({ error: 'AUTH_UNAVAILABLE', message: 'Authentication is temporarily unavailable.', ...metadata }, { status: 503 });
 }
 
 export function hasTrustedRequestOrigin(request: Request) {

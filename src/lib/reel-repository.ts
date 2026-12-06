@@ -45,6 +45,8 @@ export async function ensureReelIndexes() {
       const db = await getMongoDb();
       await Promise.all([
         db.collection('reels').createIndex({ workspaceId: 1, createdAt: -1 }),
+        db.collection('reels').createIndex({ workspaceId: 1, updatedAt: -1, _id: -1 }),
+        db.collection('reels').createIndex({ workspaceId: 1, status: 1, updatedAt: -1, _id: -1 }),
         db.collection('reels').createIndex(
           { workspaceId: 1, legacyId: 1 },
           { unique: true, partialFilterExpression: { legacyId: { $type: 'string' } } },
@@ -54,6 +56,8 @@ export async function ensureReelIndexes() {
         db.collection('generation_jobs').createIndex({ workspaceId: 1, reelId: 1, createdAt: -1 }),
         db.collection('media_assets').createIndex({ workspaceId: 1, mediaId: 1, kind: 1 }, { unique: true }),
         db.collection('media_assets').createIndex({ workspaceId: 1, reelId: 1, kind: 1 }),
+        db.collection('voice_profiles').createIndex({ workspaceId: 1, profileKey: 1 }, { unique: true }),
+        db.collection('voice_profiles').createIndex({ workspaceId: 1, enabled: 1, approvalStatus: 1, gender: 1, displayName: 1 }),
       ]);
     })().catch((error) => {
       indexesPromise = undefined;
@@ -425,7 +429,7 @@ export async function completeGeneration(workspaceIdValue: string, reelIdValue: 
     ),
     db.collection('reels').updateOne(
       { _id: toObjectId(reelIdValue), workspaceId },
-      { $set: { status: 'ready', updatedAt: now } },
+      { $set: { status: 'needs_review', updatedAt: now } },
     ),
   ]);
 }
@@ -530,7 +534,7 @@ export async function importLegacyReels(input: {
         language: 'en-IN',
         targetDurationSeconds: { min: 60, max: 90 },
         aspectRatio: '9:16',
-        status: mediaFiles.some((file) => file.kind === 'video') ? 'ready' : 'needs_media',
+        status: mediaFiles.some((file) => file.kind === 'video') ? 'needs_review' : 'needs_media',
         currentRevisionId: revisionId,
         currentJobId: null,
         createdAt,
@@ -584,6 +588,246 @@ export async function importLegacyReels(input: {
   return { imported, alreadyPresent };
 }
 
+const DEFAULT_AUDIENCE = 'Indian school and early college students';
+const DEFAULT_TONE = 'clear, friendly, and engaging';
+const DEFAULT_DURATION = { min: 60, max: 90 };
+
+export type ReelDraftInput = {
+  workspaceId: string;
+  userId: string;
+  topic: string;
+  title: string;
+  audience: string;
+  tone: string;
+};
+
+export async function createWorkspaceReelDraft(input: ReelDraftInput) {
+  await ensureReelIndexes();
+  const db = await getMongoDb();
+  const now = new Date();
+  const reelId = new ObjectId();
+  const reel = {
+    _id: reelId,
+    workspaceId: toObjectId(input.workspaceId),
+    createdBy: input.userId,
+    title: input.title,
+    topic: input.topic,
+    audience: input.audience,
+    tone: input.tone,
+    language: 'en-IN',
+    targetDurationSeconds: DEFAULT_DURATION,
+    aspectRatio: '9:16',
+    status: 'draft',
+    currentRevisionId: null,
+    currentJobId: null,
+    createdAt: now,
+    updatedAt: now,
+    archivedAt: null,
+  };
+  await db.collection('reels').insertOne(reel);
+  return serializeDraftSummary(reel);
+}
+
+type ReelCursor = { updatedAt: Date; id: ObjectId };
+
+function decodeReelCursor(value: string): ReelCursor {
+  if (!/^[A-Za-z0-9_-]{1,512}$/.test(value)) throw new Error('Invalid cursor.');
+  try {
+    const decoded = JSON.parse(Buffer.from(value, 'base64url').toString('utf8')) as Record<string, unknown>;
+    const updatedAt = new Date(String(decoded.updatedAt || ''));
+    const id = String(decoded.id || '');
+    if (Number.isNaN(updatedAt.getTime()) || !ObjectId.isValid(id)) throw new Error('Invalid cursor.');
+    return { updatedAt, id: new ObjectId(id) };
+  } catch {
+    throw new Error('Invalid cursor.');
+  }
+}
+
+function encodeReelCursor(reel: Record<string, any>) {
+  return Buffer.from(JSON.stringify({ updatedAt: reel.updatedAt.toISOString(), id: String(reel._id) })).toString('base64url');
+}
+
+function serializeDraftSummary(reel: Record<string, any>) {
+  return {
+    id: String(reel._id),
+    title: String(reel.title || reel.topic || 'Untitled Reel'),
+    topic: String(reel.topic || ''),
+    audience: String(reel.audience || DEFAULT_AUDIENCE),
+    tone: String(reel.tone || DEFAULT_TONE),
+    language: String(reel.language || 'en-IN'),
+    targetDurationSeconds: reel.targetDurationSeconds || DEFAULT_DURATION,
+    aspectRatio: String(reel.aspectRatio || '9:16'),
+    status: String(reel.status || 'draft'),
+    currentRevisionId: reel.currentRevisionId ? String(reel.currentRevisionId) : null,
+    createdBy: String(reel.createdBy || ''),
+    createdAt: isoDate(reel.createdAt),
+    updatedAt: isoDate(reel.updatedAt),
+  };
+}
+
+export async function listWorkspaceReelPage(input: {
+  workspaceId: string;
+  limit: number;
+  cursor?: string | null;
+  status?: string | null;
+}) {
+  await ensureReelIndexes();
+  const db = await getMongoDb();
+  const query: Record<string, any> = {
+    workspaceId: toObjectId(input.workspaceId),
+    status: input.status ? input.status : { $ne: 'archived' },
+  };
+  if (input.cursor) {
+    const cursor = decodeReelCursor(input.cursor);
+    query.$or = [
+      { updatedAt: { $lt: cursor.updatedAt } },
+      { updatedAt: cursor.updatedAt, _id: { $lt: cursor.id } },
+    ];
+  }
+  const found = await db.collection('reels').find(query)
+    .sort({ updatedAt: -1, _id: -1 })
+    .limit(input.limit + 1)
+    .toArray();
+  const hasMore = found.length > input.limit;
+  const page = found.slice(0, input.limit);
+  return {
+    reels: page.map(serializeDraftSummary),
+    nextCursor: hasMore && page.length ? encodeReelCursor(page[page.length - 1]) : null,
+  };
+}
+
+export async function updateWorkspaceReelDraft(input: {
+  workspaceId: string;
+  reelId: string;
+  changes: Partial<Pick<ReelDraftInput, 'title' | 'topic' | 'audience' | 'tone'>>;
+}) {
+  if (!ObjectId.isValid(input.reelId)) return 'not_found' as const;
+  const db = await getMongoDb();
+  const workspaceId = toObjectId(input.workspaceId);
+  const reelId = toObjectId(input.reelId);
+  const existing = await db.collection('reels').findOne({ _id: reelId, workspaceId });
+  if (!existing) return 'not_found' as const;
+  if (existing.status !== 'draft' || existing.currentRevisionId) return 'conflict' as const;
+  const changes: Record<string, unknown> = { ...input.changes, updatedAt: new Date() };
+  const result = await db.collection('reels').updateOne(
+    { _id: reelId, workspaceId, status: 'draft', currentRevisionId: null },
+    { $set: changes },
+  );
+  return result.matchedCount ? 'ok' as const : 'conflict' as const;
+}
+
+export async function getWorkspaceReelRevisionSummaries(workspaceIdValue: string, reelIdValue: string) {
+  if (!ObjectId.isValid(reelIdValue)) return null;
+  const workspaceId = toObjectId(workspaceIdValue);
+  const reelId = toObjectId(reelIdValue);
+  const db = await getMongoDb();
+  const reel = await db.collection('reels').findOne({ _id: reelId, workspaceId }, { projection: { _id: 1 } });
+  if (!reel) return null;
+  const revisions = await db.collection('reel_revisions').find({ workspaceId, reelId })
+    .sort({ version: -1 })
+    .limit(50)
+    .toArray();
+  return revisions.map((revision) => ({
+    id: String(revision._id),
+    version: Number(revision.version || 0),
+    title: String(revision.title || ''),
+    createdAt: isoDate(revision.createdAt),
+    createdBy: String(revision.createdBy || ''),
+    actualDurationSeconds: typeof revision.actualDurationSeconds === 'number' ? revision.actualDurationSeconds : null,
+    estimatedDurationSeconds: typeof revision.preflight?.estimatedDurationSeconds === 'number'
+      ? revision.preflight.estimatedDurationSeconds
+      : null,
+    review: revision.review ? {
+      status: String(revision.review.status || 'pending'),
+      reviewedBy: revision.review.reviewedBy ? String(revision.review.reviewedBy) : null,
+      reviewedAt: isoDate(revision.review.reviewedAt) || null,
+      comment: typeof revision.review.comment === 'string' ? revision.review.comment : null,
+    } : null,
+  }));
+}
+
+export async function listApprovedWorkspaceVoices(input: { workspaceId: string; configuredBy: string }) {
+  await ensureReelIndexes();
+  const db = await getMongoDb();
+  const workspaceId = toObjectId(input.workspaceId);
+  const collection = db.collection('voice_profiles');
+  const now = new Date();
+  const configured = [
+    {
+      profileKey: 'indian-female',
+      displayName: 'Indian female narrator',
+      gender: 'female',
+      envVoiceId: process.env.ELEVENLABS_INDIAN_FEMALE_VOICE_ID?.trim() || '',
+    },
+    {
+      profileKey: 'indian-male',
+      displayName: 'Indian male narrator',
+      gender: 'male',
+      envVoiceId: process.env.ELEVENLABS_INDIAN_MALE_VOICE_ID?.trim() || '',
+    },
+  ];
+
+  for (const profile of configured) {
+    const validVoiceId = /^[A-Za-z0-9_-]{4,128}$/.test(profile.envVoiceId);
+    if (!validVoiceId) {
+      await collection.updateOne(
+        { workspaceId, profileKey: profile.profileKey, sourceType: 'environment' },
+        { $set: { enabled: false, updatedAt: now } },
+      );
+      continue;
+    }
+    await collection.updateOne(
+      { workspaceId, profileKey: profile.profileKey },
+      {
+        $set: {
+          displayName: profile.displayName,
+          provider: 'elevenlabs',
+          providerVoiceId: profile.envVoiceId,
+          sourceType: 'environment',
+          language: 'en-IN',
+          accent: 'Indian English',
+          gender: profile.gender,
+          supportedModels: [process.env.ELEVENLABS_MODEL_ID?.trim() || 'eleven_multilingual_v2'],
+          estimatedWordsPerMinute: 141,
+          approvalStatus: 'approved',
+          approvalSource: 'team_configuration',
+          enabled: true,
+          updatedAt: now,
+        },
+        $setOnInsert: {
+          _id: new ObjectId(),
+          workspaceId,
+          profileKey: profile.profileKey,
+          createdBy: input.configuredBy,
+          createdAt: now,
+        },
+      },
+      { upsert: true },
+    );
+  }
+
+  const profiles = await collection.find({
+    workspaceId,
+    enabled: true,
+    approvalStatus: 'approved',
+    providerVoiceId: { $type: 'string', $ne: '' },
+  })
+    .sort({ gender: 1, displayName: 1 })
+    .toArray();
+  return profiles.map((profile) => ({
+    id: String(profile._id),
+    profileKey: String(profile.profileKey),
+    displayName: String(profile.displayName),
+    provider: String(profile.provider),
+    language: String(profile.language),
+    accent: String(profile.accent),
+    gender: String(profile.gender),
+    supportedModels: Array.isArray(profile.supportedModels) ? profile.supportedModels : [],
+    estimatedWordsPerMinute: Number(profile.estimatedWordsPerMinute || 141),
+    approvalStatus: 'approved' as const,
+  }));
+}
+
 function getLegacyMediaPath(mediaId: string, kind: 'audio' | 'video') {
   return getPrivateMediaPath(mediaId, kind);
 }
@@ -629,14 +873,24 @@ function serializeReel(reel: Record<string, any>, revision: Record<string, any> 
     topic: String(reel.topic || ''),
     audience: String(reel.audience || ''),
     tone: String(reel.tone || ''),
+    language: String(reel.language || 'en-IN'),
+    targetDurationSeconds: reel.targetDurationSeconds || DEFAULT_DURATION,
+    aspectRatio: String(reel.aspectRatio || '9:16'),
     scenes,
     durationSeconds: Number(revision?.actualDurationSeconds || revision?.preflight?.estimatedDurationSeconds || 0),
     audioUrl: audio ? `/api/media/${audio.mediaId}?kind=audio` : '',
     videoUrl: video ? '/api/media/' + video.mediaId + '?kind=video' : '',
     mediaAssets: mediaReports,
     createdAt: isoDate(reel.createdAt),
+    updatedAt: isoDate(reel.updatedAt),
     status: String(reel.status || 'draft'),
     revisionId: revision?._id ? String(revision._id) : null,
+    review: revision?.review ? {
+      status: String(revision.review.status),
+      reviewedBy: revision.review.reviewedBy ? String(revision.review.reviewedBy) : null,
+      reviewedAt: isoDate(revision.review.reviewedAt) || null,
+      comment: typeof revision.review.comment === 'string' ? revision.review.comment : null,
+    } : null,
     jobId: job?._id ? String(job._id) : null,
   };
 }
@@ -695,6 +949,56 @@ export async function getWorkspaceReel(workspaceIdValue: string, reelIdValue: st
   return serializeReel(reel, revision, assets, job);
 }
 
+export async function reviewWorkspaceRevision(input: {
+  workspaceId: string;
+  reelId: string;
+  revisionId: string;
+  reviewedBy: string;
+  decision: 'approve' | 'request_changes';
+  comment: string | null;
+}) {
+  if (!ObjectId.isValid(input.reelId) || !ObjectId.isValid(input.revisionId)) return { status: 'not_found' as const };
+
+  const db = await getMongoDb();
+  const workspaceId = toObjectId(input.workspaceId);
+  const reelId = toObjectId(input.reelId);
+  const revisionId = toObjectId(input.revisionId);
+  const reel = await db.collection('reels').findOne({ _id: reelId, workspaceId });
+  if (!reel) return { status: 'not_found' as const };
+  if (!reel.currentRevisionId || String(reel.currentRevisionId) !== input.revisionId) return { status: 'not_current' as const };
+  if (!['needs_review', 'ready'].includes(String(reel.status))) return { status: 'not_reviewable' as const };
+
+  const now = new Date();
+  const reviewStatus = input.decision === 'approve' ? 'approved' : 'changes_requested';
+  const updated = await db.collection('reel_revisions').updateOne(
+    { _id: revisionId, reelId, workspaceId, 'review.status': 'pending' },
+    {
+      $set: {
+        'review.status': reviewStatus,
+        'review.reviewedBy': input.reviewedBy,
+        'review.reviewedAt': now,
+        'review.comment': input.comment,
+      },
+    },
+  );
+  if (!updated.matchedCount) return { status: 'already_reviewed' as const };
+
+  const reelStatus = input.decision === 'approve' ? 'ready' : 'draft';
+  await db.collection('reels').updateOne(
+    { _id: reelId, workspaceId, currentRevisionId: revisionId },
+    { $set: { status: reelStatus, updatedAt: now } },
+  );
+  return {
+    status: 'ok' as const,
+    reelStatus,
+    review: {
+      status: reviewStatus,
+      reviewedBy: input.reviewedBy,
+      reviewedAt: now.toISOString(),
+      comment: input.comment,
+    },
+  };
+}
 export async function getWorkspaceMediaAsset(workspaceIdValue: string, mediaId: string, kind: 'audio' | 'video') {
   if (!/^[0-9a-f-]{36}$/i.test(mediaId)) return null;
   const db = await getMongoDb();

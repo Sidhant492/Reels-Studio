@@ -198,7 +198,7 @@ export async function generateReel(input: ReelGenerationInput) {
       audioUrl: assets.find((asset) => asset.kind === 'audio')?.url || '',
       videoUrl: assets.find((asset) => asset.kind === 'video')?.url || '',
       createdAt: new Date().toISOString(),
-      status: 'ready',
+      status: 'needs_review',
     };
   } catch (error) {
     await Promise.all([

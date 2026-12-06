@@ -29,6 +29,12 @@ export type SavedMediaAsset = {
   url: string;
   createdAt: string;
 };
+export type SavedRevisionReview = {
+  status: 'pending' | 'approved' | 'changes_requested';
+  reviewedBy: string | null;
+  reviewedAt: string | null;
+  comment: string | null;
+};
 export type SavedProject = {
   id: string;
   title: string;
@@ -43,6 +49,7 @@ export type SavedProject = {
   revisionId?: string | null;
   jobId?: string | null;
   mediaAssets?: SavedMediaAsset[];
+  review?: SavedRevisionReview | null;
 };
 
 export const DEFAULT_PREFERENCES: UserPreferences = {

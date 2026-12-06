@@ -27,12 +27,18 @@ export default function ProjectReviewPage() {
   const [project, setProject] = useState<SavedProject | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState('');
+  const [role, setRole] = useState('');
+  const [reviewComment, setReviewComment] = useState('');
+  const [reviewBusy, setReviewBusy] = useState(false);
+  const [reviewError, setReviewError] = useState('');
+  const [reviewMessage, setReviewMessage] = useState('');
   const isSample = params.id === 'sample';
 
   useEffect(() => {
     let cancelled = false;
 
     async function loadProject() {
+      setRole(document.querySelector<HTMLElement>('.app-shell')?.dataset.role || '');
       setLoaded(false);
       setError('');
       if (params.id === 'sample') {
@@ -61,6 +67,40 @@ export default function ProjectReviewPage() {
     return () => { cancelled = true; };
   }, [params.id]);
 
+  const canReview = role === 'owner' || role === 'reviewer';
+  const reviewStatus = project?.review?.status || 'pending';
+  const reviewable = project ? ['needs_review', 'ready'].includes(project.status || '') : false;
+  const reviewStatusLabel = reviewStatus === 'approved'
+    ? 'Approved'
+    : reviewStatus === 'changes_requested'
+      ? 'Changes requested'
+      : 'Awaiting review';
+
+  async function submitReview(decision: 'approve' | 'request_changes') {
+    if (!project?.revisionId) return;
+    setReviewBusy(true);
+    setReviewError('');
+    setReviewMessage('');
+    try {
+      const response = await fetch(
+        '/api/reels/' + encodeURIComponent(project.id) + '/revisions/' + encodeURIComponent(project.revisionId) + '/review',
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ decision, comment: reviewComment }),
+        },
+      );
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.message || 'Could not save the review.');
+      setProject({ ...project, status: data.reelStatus, review: data.review });
+      setReviewComment('');
+      setReviewMessage(decision === 'approve' ? 'Approval saved.' : 'Change request saved.');
+    } catch (cause) {
+      setReviewError(cause instanceof Error ? cause.message : 'Could not save the review.');
+    } finally {
+      setReviewBusy(false);
+    }
+  }
   return (
     <>
       <div className="breadcrumb-row"><Link href="/projects"><span aria-hidden="true">‹</span> All projects</Link><span>{isSample ? 'DESIGN PREVIEW' : 'REEL REVIEW'}</span></div>
@@ -79,6 +119,50 @@ export default function ProjectReviewPage() {
             <Link className="primary-link" href="/">Create another <span aria-hidden="true">↑</span></Link>
           </section>
 
+          {!isSample && project.revisionId && (
+            <section className="review-panel" aria-label="Revision review">
+              <div className="review-panel-top">
+                <div>
+                  <div className="eyebrow">REVISION REVIEW</div>
+                  <h2>{reviewStatusLabel}</h2>
+                </div>
+                <span className={'review-status-pill review-status-' + reviewStatus}>{reviewStatusLabel}</span>
+              </div>
+              {project.review?.comment && (
+                <div className="review-saved-comment">
+                  <strong>Reviewer note</strong>
+                  <p>{project.review.comment}</p>
+                  {project.review.reviewedAt && <span>Recorded {formattedDate(project.review.reviewedAt)}</span>}
+                </div>
+              )}
+              {reviewStatus === 'pending' && canReview && reviewable && (
+                <div className="review-controls">
+                  <label htmlFor="review-comment">Review note <span>Required when requesting changes</span></label>
+                  <textarea
+                    id="review-comment"
+                    value={reviewComment}
+                    onChange={(event) => setReviewComment(event.target.value)}
+                    maxLength={1000}
+                    disabled={reviewBusy}
+                    placeholder="Add feedback for the next revision"
+                  />
+                  <div className="review-actions">
+                    <button className="primary-button" type="button" onClick={() => void submitReview('approve')} disabled={reviewBusy}>
+                      {reviewBusy ? 'Saving…' : 'Approve Reel'}
+                    </button>
+                    <button className="secondary-button" type="button" onClick={() => void submitReview('request_changes')} disabled={reviewBusy || !reviewComment.trim()}>
+                      Request changes
+                    </button>
+                  </div>
+                </div>
+              )}
+              {reviewStatus === 'pending' && (!canReview || !reviewable) && (
+                <p className="review-helper">An owner or reviewer can review this Reel after generation is complete.</p>
+              )}
+              {reviewMessage && <p className="review-success" role="status">{reviewMessage}</p>}
+              {reviewError && <p className="auth-error" role="alert">{reviewError}</p>}
+            </section>
+          )}
           <div className="detail-grid">
             <section className="detail-media">
               <div className="detail-media-heading"><div><span className="section-number">01</span><div><h2>Video</h2><p>Portrait · 9:16 · {project.durationSeconds} sec</p></div></div></div>

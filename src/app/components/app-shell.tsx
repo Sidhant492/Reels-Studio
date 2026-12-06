@@ -43,7 +43,7 @@ export default function AppShell({ children, user, workspace, role }: AppShellPr
   }
 
   return (
-    <div className="app-shell" data-user-id={user.id}>
+    <div className="app-shell" data-user-id={user.id} data-role={role}>
       <header className="topbar">
         <Link className="brand" href={role === 'reviewer' ? '/projects' : '/'} aria-label="ReelStudio home">ReelStudio</Link>
         <div className="topbar-right">

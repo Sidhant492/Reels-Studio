@@ -58,25 +58,25 @@ Keep sign-in eligibility and workspace access separate: an authenticated user mu
 
 ### voice_profiles
 
-Workspace-level catalog of selectable providers’ voices. This replaces hard-coded female/male environment aliases. A voice ID is an identifier, not a credential.
+Workspace-level catalog of selectable providers’ voices. The MVP synchronizes the Indian female and male profiles from environment configuration when the catalog is first read. This synchronization performs no provider request. `approvalStatus=approved` means the team has configured the profile; it does not claim that the provider voice ID was checked against ElevenLabs. Provider IDs stay server-side and are never returned by the voice-list API.
 
 ~~~json
 {
   "_id": "ObjectId",
   "workspaceId": "ObjectId",
-  "profileKey": "indian-female-narrator",
+  "profileKey": "indian-female",
   "displayName": "Indian female narrator",
   "provider": "elevenlabs",
   "providerVoiceId": "provider voice ID",
-  "sourceType": "designed | default | library | other",
+  "sourceType": "environment | designed | default | library | other",
   "language": "en-IN",
   "accent": "Indian English",
   "gender": "female",
   "supportedModels": ["eleven_multilingual_v2"],
   "estimatedWordsPerMinute": 141,
   "speechRateCalibratedAt": "Date | null",
-  "apiEligibility": "pending | verified | blocked",
-  "verifiedAt": "Date | null",
+  "approvalStatus": "pending | approved | blocked",
+  "approvalSource": "team_configuration | owner",
   "enabled": true,
   "createdBy": "better-auth-user-id",
   "createdAt": "Date",
@@ -84,7 +84,7 @@ Workspace-level catalog of selectable providers’ voices. This replaces hard-co
 }
 ~~~
 
-Allow two labels to point to the same provider ID if needed; do not make providerVoiceId unique. Only apiEligibility verified profiles should appear in the generation selector. Eligibility is account- and plan-specific, so recheck it when the provider account or plan changes. API keys stay in server environment configuration.
+Allow two labels to point to the same provider ID if needed; do not make providerVoiceId unique. Only approved, enabled profiles with a configured providerVoiceId appear in the catalog. The v1 route synchronizes environment-configured IDs and never calls ElevenLabs. API keys stay in server environment configuration.
 
 ### reels
 
@@ -302,8 +302,8 @@ Every product query must include workspaceId in addition to the document ID. Do 
 |---|---|
 | Better Auth collections | Let the MongoDB adapter create its declared unique and lookup indexes |
 | workspace_members | Unique (workspaceId, userId); lookup (userId, status) |
-| voice_profiles | Unique (workspaceId, profileKey); lookup (workspaceId, enabled) |
-| reels | (workspaceId, updatedAt descending); (workspaceId, status, updatedAt descending) |
+| voice_profiles | Unique (workspaceId, profileKey); catalog lookup (workspaceId, enabled, approvalStatus, gender, displayName) |
+| reels | (workspaceId, createdAt descending); (workspaceId, updatedAt descending, _id descending); (workspaceId, status, updatedAt descending, _id descending) |
 | reel_revisions | Unique (reelId, version); (workspaceId, reelId, createdAt descending) |
 | generation_jobs | Unique (workspaceId, idempotencyKey); (workspaceId, status, createdAt); (reelId, createdAt descending) |
 | media_assets | (workspaceId, reelId, revisionId); unique (generationJobId, kind) where only one asset of that kind is expected |
@@ -322,12 +322,12 @@ The API uses the collections above as follows:
 | Poll a job | Read generation_jobs by workspaceId and jobId; include persisted steps, preflight metrics, usage, and failure status |
 | Read a Reel | Read reels, the current reel_revisions snapshot, and media_assets within the caller’s workspace |
 | Review a revision | Update review metadata on the revision and the Reel status |
-| List voices | Read enabled voice_profiles with apiEligibility=verified; do not query ElevenLabs on each request |
+| List voices | Synchronize environment-configured profiles and read enabled, approved voice_profiles; do not query ElevenLabs |
 | Get a media link | Read media_assets, check workspace access, and stream local media (R2 signed URLs are future work) |
 
 A generation request uses a workspace-scoped idempotency key. A repeated request returns the original job and must not start a second ElevenLabs call. The current prototype does not use an outbox or dispatch Inngest events.
 
-The current prototype exposes synchronous /api/generate and /api/voices routes plus MongoDB-backed /api/reels and /api/jobs routes. The versioned API and Inngest worker are future work.
+The current prototype exposes synchronous /api/generate and /api/voices routes plus MongoDB-backed /api/reels and /api/jobs routes. The versioned voice catalog and Reel draft/list/detail/edit routes now persist through the same workspace-scoped collections. Versioned generation and the Inngest worker remain future work.
 ## 7. Lifecycle, deletion, and retention
 
 - A new generation creates a new reel_revisions document and generation_jobs document. It does not overwrite a previous revision.
@@ -339,10 +339,9 @@ The current prototype exposes synchronous /api/generate and /api/voices routes p
 ## 8. Decisions to confirm before implementation
 
 1. Retention period for prompts, scripts, MP3s, and MP4s.
-2. Whether reviewers can approve a Reel or only request changes.
-3. Whether voice profiles are workspace-wide or per user/provider connection.
-4. Whether job and generation-cost history must be retained permanently.
-5. Citation fields and source validation requirements for educational content.
+2. Review rule implemented: owners and reviewers may approve a Reel or request changes.
+3. Whether job and generation-cost history must be retained permanently.
+4. Citation fields and source validation requirements for educational content.
 
 
 
@@ -358,3 +357,5 @@ The current generation request still runs synchronously in `POST /api/generate`.
 Each media_assets record includes the workspace, Reel, revision, job, media ID, content type, byte size, SHA-256 checksum, duration, and video dimensions/codec. The current storage provider is `local`; files live under the ignored `.data/generated` directory. Existing browser-saved Reels are imported into the workspace the first time Projects loads. Legacy imports have no synthetic generation job; their revision and available media are marked as imported history.
 
 The media files remain on the app host. A deployed multi-instance or serverless app must move the bytes to R2 before it can serve the same Reels reliably across instances.
+
+Review workflow: a generated Reel enters needs_review; an owner or reviewer can approve it to ready or request changes, which returns the Reel to draft.

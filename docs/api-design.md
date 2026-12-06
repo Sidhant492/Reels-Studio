@@ -1,7 +1,7 @@
 # ReelStudio API Design
 
 **Status:** Draft v0.1  
-**Date:** 2026-12-05  
+**Date:** 2026-12-06
 **Base path:** /api/v1  
 **Audience:** Frontend and backend engineering
 
@@ -49,7 +49,7 @@ State-changing requests must use the configured CSRF protection for cookie-authe
 
 | Method and path | Purpose | Success |
 |---|---|---|
-| GET /api/v1/voices | List enabled, API-verified workspace voice profiles | 200 |
+| GET /api/v1/voices | List enabled, team-approved workspace voice profiles | 200 |
 | POST /api/v1/reels | Create a Reel draft from its topic and audience settings | 201 |
 | GET /api/v1/reels | List Reels with cursor pagination and optional status filter | 200 |
 | GET /api/v1/reels/:reelId | Read a Reel and its revision summaries | 200 |
@@ -80,14 +80,15 @@ Response:
       "language": "en-IN",
       "accent": "Indian English",
       "gender": "female",
-      "supportedModels": ["eleven_multilingual_v2"]
+      "supportedModels": ["eleven_multilingual_v2"],
+      "approvalStatus": "approved"
     }
   ],
   "requestId": "request-id"
 }
 ~~~
 
-Only profiles with apiEligibility=verified and enabled=true are returned. The handler reads the workspace catalog; it does not query ElevenLabs on every page load. The current API key lacks voices_read, so the initial catalog is maintained by an owner.
+Enabled profiles with approvalStatus=approved and a configured provider voice ID are returned. The initial Indian female and male profiles are synchronized from the team’s environment configuration and treated as team-approved. The API returns app profile IDs and metadata, never the provider voice IDs. It does not make an ElevenLabs request or independently verify provider availability; that check is deliberately outside this catalog endpoint.
 
 ### Create a Reel draft
 
@@ -107,15 +108,33 @@ Response: 201 Created
 
 ~~~json
 {
-  "id": "reel-id",
-  "status": "draft",
-  "topic": "How does a solar panel turn sunlight into electricity?",
-  "createdAt": "2026-12-05T12:00:00Z",
+  "reel": {
+    "id": "reel-id",
+    "status": "draft",
+    "topic": "How does a solar panel turn sunlight into electricity?",
+    "audience": "Indian school and early-college students",
+    "tone": "clear, friendly, and engaging",
+    "language": "en-IN",
+    "targetDurationSeconds": { "min": 60, "max": 90 },
+    "aspectRatio": "9:16",
+    "createdAt": "2026-12-06T12:00:00Z",
+    "updatedAt": "2026-12-06T12:00:00Z"
+  },
   "requestId": "request-id"
 }
 ~~~
 
-Audience, tone, language, and duration may use server defaults. For v1, the duration range is fixed at 60–90 seconds; clients cannot widen it.
+Audience and tone may use server defaults. Language defaults to en-IN. The Reel is always a 9:16 portrait video with a fixed 60–90 second target; clients cannot widen the range. Creating a draft writes only a Reel record: it does not create a generation job or invoke Gemini or ElevenLabs.
+
+### List Reels
+
+GET /api/v1/reels?limit=20&status=draft&cursor=opaque-cursor
+
+limit defaults to 20 and is capped at 50. status is optional. Archived Reels are omitted unless status=archived is requested. The response contains workspace-scoped summaries and a `nextCursor` for the next page.
+
+### Read and edit a Reel
+
+GET /api/v1/reels/:reelId returns the workspace Reel, current media/review metadata, and up to 50 revision summaries. PATCH accepts one or more of `title`, `topic`, `audience`, and `tone`. It only edits an unrevised draft. A generated or reviewed Reel returns 409; revision content is not overwritten by a draft edit.
 
 ### Start a generation
 
@@ -148,7 +167,7 @@ Response: 202 Accepted
 }
 ~~~
 
-The server checks workspace access and that the voice profile is verified for the configured provider account. It creates the revision, generation job, and outbox event in one database transaction. Repeating the same Idempotency-Key in the workspace returns the existing job instead of charging for another generation.
+The server checks workspace access and that the voice profile is approved and configured. Provider availability is not checked by the catalog or draft APIs. Generation remains a separate route and is not part of this implementation slice. The eventual worker should create the revision, job, and outbox event transactionally, and avoid duplicate charges for repeated idempotency keys.
 
 ### Read job status
 
@@ -261,7 +280,7 @@ The Idempotency-Key is scoped to the workspace and stored with the job. It preve
 - audience: up to 200 characters.
 - tone: up to 200 characters.
 - language: supported application locale, default en-IN.
-- voiceProfileId: required for generation; must belong to the workspace and be enabled and verified.
+- voiceProfileId: required for generation; must belong to the workspace and be enabled, approved, and configured. Provider availability is not independently verified by the catalog API.
 - target duration: fixed at 60–90 seconds for v1.
 - Maximum concurrent jobs per workspace: start with 2; tune after observing provider limits and rendering capacity.
 - Maximum create/generate rate: set server-side per member and workspace; exact quotas are a deployment decision.
@@ -275,7 +294,7 @@ The Idempotency-Key is scoped to the workspace and stored with the job. It preve
 | Poll job | Read generation_jobs and latest preflight/revision summary |
 | Read Reel | Read reels and authorized reel_revisions |
 | Review revision | Update review metadata and Reel status |
-| List voices | Read enabled, verified voice_profiles |
+| List voices | Synchronize the two environment-configured profiles, then read enabled, approved voice_profiles without calling the provider |
 | Get asset URL | Read media_assets, check membership, sign the R2 object key |
 
 All reads and writes include workspaceId. Inngest events carry record IDs, not API keys, media bytes, or full prompt contents.
@@ -297,7 +316,7 @@ Scene-level edits, source-search/citation endpoints, Instagram publishing, user-
 
 ## 11. Implemented persistence endpoints
 
-These endpoints are the current internal prototype surface; the `/api/v1` routes above remain the target design.
+These endpoints are the current internal prototype surface. The initial `/api/v1` catalog and draft routes are implemented; generation, jobs, and asset routes in the target table above remain future work.
 
 | Method and path | Purpose |
 |---|---|
@@ -307,7 +326,14 @@ These endpoints are the current internal prototype surface; the `/api/v1` routes
 | POST `/api/reels/import` | Import account-scoped browser-saved Reels into MongoDB once |
 | GET `/api/jobs/:jobId` | Read persisted job status, stages, preflight, usage, and sanitized error |
 | GET `/api/media/:mediaId?kind=audio|video` | Stream an authorized workspace media file with byte-range support |
+| POST /api/reels/:reelId/revisions/:revisionId/review | Save an owner/reviewer approval or change request and comment |
+| GET `/api/v1/voices` | Return enabled, approved environment-configured workspace voices without provider requests |
+| GET, POST `/api/v1/reels` | List paginated workspace Reels or create an ungenerated 9:16 draft |
+| GET, PATCH `/api/v1/reels/:reelId` | Read a Reel with revision summaries or edit an unrevised draft |
 
 The create page sends an `Idempotency-Key`. Repeating a successful key returns the existing Reel; repeating a key while its job is queued/running returns 409 with the job ID. A failed generation is stored with a failed job and Reel status; users need a new key to request another run.
 
 The current pipeline is synchronous and capped by the route runtime. Job records are persistent and observable, but they are not yet dispatched to Inngest. Media metadata is in MongoDB; media bytes are local to the app host until R2 is connected.
+
+
+Generated Reels remain in needs_review until an owner or reviewer approves them. Requesting changes stores the reviewer comment and returns the Reel to draft.

@@ -637,3 +637,28 @@ button, a, select { -webkit-tap-highlight-color: transparent; }
   .auth-card { padding: 28px 22px; }
   .auth-brand { margin-bottom: 29px; }
 }
+
+.review-panel { margin: 0 0 19px; padding: 18px 20px; border: 1px solid #e2e2e7; border-radius: 15px; background: #fff; }
+.review-panel-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.review-panel-top .eyebrow { margin: 0 0 5px; color: #86868b; font-size: 9px; font-weight: 650; letter-spacing: .1em; }
+.review-panel-top h2 { margin: 0; font-size: 17px; font-weight: 600; letter-spacing: -.03em; }
+.review-status-pill { padding: 6px 9px; border-radius: 999px; color: #735814; background: #fff6dd; font-size: 9px; font-weight: 650; }
+.review-status-approved { color: #267142; background: #edf7f0; }
+.review-status-changes_requested { color: #8b3a30; background: #fff0ed; }
+.review-controls { margin-top: 14px; }
+.review-controls label { display: flex; align-items: center; gap: 8px; margin-bottom: 7px; color: #424245; font-size: 10px; font-weight: 600; }
+.review-controls label span { color: #86868b; font-size: 9px; font-weight: 400; }
+.review-controls textarea { width: 100%; min-height: 70px; padding: 10px 12px; border: 1px solid #d2d2d7; border-radius: 8px; resize: vertical; font: inherit; font-size: 11px; }
+.review-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }
+.review-actions .primary-button, .review-actions .secondary-button { min-height: 36px; font-size: 10px; }
+.review-actions button:disabled { opacity: .5; cursor: not-allowed; }
+.review-helper, .review-success { margin: 12px 0 0; color: #6e6e73; font-size: 10px; }
+.review-saved-comment { margin-top: 13px; padding: 11px 13px; border-radius: 9px; background: #f5f5f7; }
+.review-saved-comment strong { display: block; margin-bottom: 4px; color: #424245; font-size: 10px; }
+.review-saved-comment p { margin: 0; color: #515154; font-size: 11px; line-height: 1.5; white-space: pre-wrap; }
+.review-saved-comment span { display: block; margin-top: 7px; color: #86868b; font-size: 9px; }
+.review-success { color: #267142; }
+@media (max-width: 650px) {
+  .review-panel { padding: 15px; }
+  .review-actions { align-items: stretch; flex-direction: column; }
+}

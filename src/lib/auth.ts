@@ -78,20 +78,13 @@ export function isValidSignupInviteCode(value: string | null | undefined) {
   return timingSafeEqual(expectedHash, suppliedHash);
 }
 
-let authInstance: ReturnType<typeof betterAuth> | undefined;
-
-export async function getAuth() {
-  const setup = getAuthSetupState();
-  if (!setup.configured) {
-    throw new Error('Authentication setup is incomplete. Check the names listed by /api/auth/status.');
-  }
-  if (authInstance) return authInstance;
-
-  const [client, db] = await Promise.all([getMongoClient(), getMongoDb()]);
-  const baseURL = new URL(process.env.BETTER_AUTH_URL!.trim());
-  const ownerEmail = process.env.REELSTUDIO_OWNER_EMAIL!.trim().toLowerCase();
-
-  authInstance = betterAuth({
+function createAuthInstance(
+  client: Awaited<ReturnType<typeof getMongoClient>>,
+  db: Awaited<ReturnType<typeof getMongoDb>>,
+  baseURL: URL,
+  ownerEmail: string,
+) {
+  return betterAuth({
     appName: 'ReelStudio',
     baseURL: baseURL.origin,
     secret: process.env.BETTER_AUTH_SECRET!.trim(),
@@ -132,6 +125,22 @@ export async function getAuth() {
       },
     },
   });
+}
+
+let authInstance: ReturnType<typeof createAuthInstance> | undefined;
+
+export async function getAuth(): Promise<ReturnType<typeof createAuthInstance>> {
+  const setup = getAuthSetupState();
+  if (!setup.configured) {
+    throw new Error('Authentication setup is incomplete. Check the names listed by /api/auth/status.');
+  }
+  if (authInstance) return authInstance;
+
+  const [client, db] = await Promise.all([getMongoClient(), getMongoDb()]);
+  const baseURL = new URL(process.env.BETTER_AUTH_URL!.trim());
+  const ownerEmail = process.env.REELSTUDIO_OWNER_EMAIL!.trim().toLowerCase();
+
+  authInstance = createAuthInstance(client, db, baseURL, ownerEmail);
 
   return authInstance;
 }
