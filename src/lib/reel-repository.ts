@@ -604,17 +604,37 @@ export async function deleteMediaAssetRecordsForJob(workspaceIdValue: string, jo
 export async function completeGeneration(workspaceIdValue: string, reelIdValue: string, jobIdValue: string) {
   const db = await getMongoDb();
   const workspaceId = toObjectId(workspaceIdValue);
+  const reelId = toObjectId(reelIdValue);
+  const jobId = toObjectId(jobIdValue);
   const now = new Date();
-  await Promise.all([
-    db.collection('generation_jobs').updateOne(
-      { _id: toObjectId(jobIdValue), workspaceId },
-      { $set: { status: 'succeeded', currentStep: null, completedAt: now, updatedAt: now, error: null } },
-    ),
-    db.collection('reels').updateOne(
-      { _id: toObjectId(reelIdValue), workspaceId },
-      { $set: { status: 'needs_review', updatedAt: now } },
-    ),
-  ]);
+  const jobUpdate = await db.collection('generation_jobs').updateOne(
+    { _id: jobId, workspaceId, status: { $in: ['queued', 'running'] } },
+    { $set: { status: 'succeeded', currentStep: null, completedAt: now, updatedAt: now, error: null } },
+  );
+
+  if (!jobUpdate.matchedCount) {
+    const existingJob = await db.collection('generation_jobs').findOne(
+      { _id: jobId, workspaceId },
+      { projection: { status: 1 } },
+    );
+    if (existingJob?.status !== 'succeeded') {
+      throw new Error('Generation was cancelled or stopped before it could complete.');
+    }
+  }
+
+  const reelUpdate = await db.collection('reels').updateOne(
+    { _id: reelId, workspaceId, currentJobId: jobId, status: 'generating' },
+    { $set: { status: 'needs_review', updatedAt: now } },
+  );
+  if (!reelUpdate.matchedCount) {
+    const existingReel = await db.collection('reels').findOne(
+      { _id: reelId, workspaceId, currentJobId: jobId },
+      { projection: { status: 1 } },
+    );
+    if (existingReel?.status !== 'needs_review') {
+      throw new Error('Reel is no longer active for this generation.');
+    }
+  }
 }
 
 function errorCode(message: string) {
@@ -1420,8 +1440,8 @@ export async function getWorkspaceGenerationJob(workspaceIdValue: string, jobIdV
   }
 
   const staleAfterMs = 15 * 60 * 1000;
-  const activeStatuses = ['queued', 'running'];
-  if (activeStatuses.includes(String(job.status)) && Date.now() - new Date(job.updatedAt).getTime() > staleAfterMs) {
+  // A queued job may be waiting behind Inngest concurrency limits; only claimed work can be stale.
+  if (job.status === 'running' && Date.now() - new Date(job.updatedAt).getTime() > staleAfterMs) {
     const currentStep = job.currentStep;
     const stepName = GENERATION_STEPS.find((step) => currentStep === step) || null;
     await failGeneration({
@@ -1430,7 +1450,7 @@ export async function getWorkspaceGenerationJob(workspaceIdValue: string, jobIdV
       jobId: jobIdValue,
       step: stepName,
       error: new Error('Generation was interrupted before completion.'),
-      expectedStatuses: activeStatuses,
+      expectedStatuses: ['running'],
     });
     job = await db.collection('generation_jobs').findOne({ _id: jobId, workspaceId });
     if (!job) return null;

@@ -26,6 +26,7 @@ export const generateReelWorkflow = inngest.createFunction(
     triggers: { event: 'reel/generation.requested' },
     retries: 0,
     idempotency: 'event.data.jobId',
+    // Leave start/finish timeouts unset: queued jobs should not expire while waiting for capacity.
     concurrency: { limit: 2, key: 'event.data.workspaceId' },
     cancelOn: [{
       event: 'reel/generation.cancelled',
