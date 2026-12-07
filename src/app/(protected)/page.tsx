@@ -2,7 +2,8 @@
 
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import Link from 'next/link';
-import { DEFAULT_PREFERENCES, readPreferences, savePreferences, type SavedProject } from '@/lib/client-storage';
+import { DEFAULT_PREFERENCES, type SavedProject } from '@/lib/reel-types';
+import { loadAccountPreferences } from '@/lib/legacy-preference-migration';
 
 type Voice = { voice_id: string; name: string; labels?: Record<string, string> };
 type Reel = SavedProject;
@@ -99,27 +100,29 @@ export default function Home() {
       setStatus('A previous request may still be running. Retrying will reuse the same generation.');
     }
 
-    const preferences = readPreferences();
-    if (!pending) {
-      setAudience(preferences.audience);
-      setTone(preferences.tone);
-    }
-
-    fetch('/api/voices').then(async (response) => {
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || 'Could not load voices.');
-      const allVoices = data.voices as Voice[];
-      setVoices(allVoices);
-      const preferred = allVoices.find((voice) => voice.voice_id === preferences.defaultVoiceId);
-      const recommended = allVoices.find((voice) => /india|indian/i.test(voice.name + ' ' + Object.values(voice.labels || {}).join(' ')));
-      const selected = preferred || recommended || allVoices[0];
-      if (!pending) setVoiceId(selected?.voice_id || '');
-      setStatus(pending
-        ? 'A previous request may still be running. Retrying will reuse the same generation.'
-        : selected ? 'Suggested Indian voice selected.' : 'Choose a voice from your available ElevenLabs voices.');
-    }).catch((cause: Error) => {
-      if (!pending) setStatus(cause.message);
-    });
+    void (async () => {
+      try {
+        const voicesResponse = await fetch('/api/voices', { cache: 'no-store' });
+        const voicesData = await voicesResponse.json();
+        if (!voicesResponse.ok) throw new Error(voicesData.message || voicesData.error || 'Could not load voices.');
+        const allVoices = voicesData.voices as Voice[];
+        setVoices(allVoices);
+        const preferences = await loadAccountPreferences(allVoices.map((voice) => voice.voice_id));
+        if (!pending) {
+          setAudience(preferences.audience || DEFAULT_PREFERENCES.audience);
+          setTone(preferences.tone || DEFAULT_PREFERENCES.tone);
+        }
+        const preferred = allVoices.find((voice) => voice.voice_id === preferences.defaultVoiceId);
+        const recommended = allVoices.find((voice) => /india|indian/i.test(voice.name + ' ' + Object.values(voice.labels || {}).join(' ')));
+        const selected = preferred || recommended || allVoices[0];
+        if (!pending) setVoiceId(selected?.voice_id || '');
+        setStatus(pending
+          ? 'A previous request may still be running. Retrying will reuse the same generation.'
+          : selected ? 'Suggested Indian voice selected.' : 'Choose a voice from your available ElevenLabs voices.');
+      } catch (cause) {
+        if (!pending) setStatus(cause instanceof Error ? cause.message : 'Could not load generation settings.');
+      }
+    })();
   }, []);
 
   useEffect(() => {
@@ -195,8 +198,6 @@ export default function Home() {
 
   function handleVoiceChange(nextVoiceId: string) {
     setVoiceId(nextVoiceId);
-    const preferences = readPreferences();
-    savePreferences({ ...preferences, defaultVoiceId: nextVoiceId });
   }
 
   async function cancelGeneration() {

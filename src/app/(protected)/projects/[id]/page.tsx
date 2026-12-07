@@ -2,20 +2,8 @@
 
 import Link from 'next/link';
 import { useEffect, useRef, useState } from 'react';
-import { useParams } from 'next/navigation';
-import { readProjects, type SavedProject } from '@/lib/client-storage';
-
-const existingSolarPreview: SavedProject = {
-  id: 'sample',
-  title: 'Solar panel explainer',
-  topic: 'How solar panels turn sunlight into electricity',
-  script: '',
-  scenes: [],
-  durationSeconds: 78.8,
-  audioUrl: '/api/media/56dc6d42-baab-44f2-a6f7-744bb70619ab?kind=audio',
-  videoUrl: '/api/media/56dc6d42-baab-44f2-a6f7-744bb70619ab?kind=video',
-  createdAt: '',
-};
+import { useParams, useRouter } from 'next/navigation';
+import type { SavedProject } from '@/lib/reel-types';
 
 function formattedDate(date: string) {
   const value = new Date(date);
@@ -81,6 +69,7 @@ function writePendingRevisionRequest(reelId: string, value: PendingRevisionReque
 
 export default function ProjectReviewPage() {
   const params = useParams<{ id: string }>();
+  const router = useRouter();
   const [project, setProject] = useState<SavedProject | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState('');
@@ -98,9 +87,10 @@ export default function ProjectReviewPage() {
   const [revisionMessage, setRevisionMessage] = useState('');
   const [sceneEditForm, setSceneEditForm] = useState<SceneEditForm | null>(null);
   const [sceneEditBusy, setSceneEditBusy] = useState(false);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const [deleteError, setDeleteError] = useState('');
+  const [generationStatus, setGenerationStatus] = useState('');
   const pendingRevisionRef = useRef<PendingRevisionRequest | null>(null);
-  const isSample = params.id === 'sample';
-
   useEffect(() => {
     let cancelled = false;
     pendingRevisionRef.current = null;
@@ -113,12 +103,6 @@ export default function ProjectReviewPage() {
       setRole(document.querySelector<HTMLElement>('.app-shell')?.dataset.role || '');
       setLoaded(false);
       setError('');
-      if (params.id === 'sample') {
-        setProject(existingSolarPreview);
-        setLoaded(true);
-        return;
-      }
-
       try {
         const response = await fetch('/api/reels/' + encodeURIComponent(params.id), { cache: 'no-store' });
         const data = await response.json();
@@ -139,9 +123,8 @@ export default function ProjectReviewPage() {
           }
         }
       } catch (cause) {
-        const localProject = readProjects().find((item) => item.id === params.id);
         if (!cancelled) {
-          setProject(localProject || null);
+          setProject(null);
           const pendingRevision = readPendingRevisionRequest(params.id);
           if (pendingRevision) {
             pendingRevisionRef.current = pendingRevision;
@@ -150,7 +133,7 @@ export default function ProjectReviewPage() {
             setRevisionPending(true);
             setRevisionJobId(pendingRevision.jobId || null);
           } else {
-            setRevisionTopic(localProject?.topic || '');
+            setRevisionTopic('');
             setRevisionJobId(null);
           }
           setError(cause instanceof Error ? cause.message : 'Could not load this Reel.');
@@ -165,7 +148,7 @@ export default function ProjectReviewPage() {
   }, [params.id]);
 
   useEffect(() => {
-    if (!revisionPending || !revisionJobId || isSample) return;
+    if (!revisionPending || !revisionJobId) return;
 
     const jobId = revisionJobId;
     const reelId = params.id;
@@ -253,7 +236,53 @@ export default function ProjectReviewPage() {
       cancelled = true;
       if (timer) clearTimeout(timer);
     };
-  }, [isSample, params.id, revisionJobId, revisionPending]);
+  }, [params.id, revisionJobId, revisionPending]);
+
+  useEffect(() => {
+    if (!project || project.status !== 'generating' || !project.jobId || revisionPending) return;
+    const currentProject = project;
+    const jobId = currentProject.jobId!;
+    const reelId = currentProject.id;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
+    async function refreshProject() {
+      const response = await fetch('/api/reels/' + encodeURIComponent(reelId), { cache: 'no-store' });
+      const data = await response.json() as { reel?: SavedProject };
+      if (response.ok && data.reel && !cancelled) {
+        if (data.reel.status !== currentProject.status || data.reel.updatedAt !== currentProject.updatedAt || data.reel.jobId !== currentProject.jobId) {
+          setProject(data.reel);
+        }
+        if (data.reel.status !== 'generating') setGenerationStatus('');
+      }
+    }
+
+    async function poll() {
+      try {
+        const response = await fetch('/api/jobs/' + encodeURIComponent(jobId), { cache: 'no-store' });
+        const data = await response.json() as { job?: { status?: string; currentStep?: string | null; progress?: { completedSteps?: number; totalSteps?: number } } };
+        if (cancelled) return;
+        if (response.status === 404) {
+          await refreshProject();
+        } else if (response.ok && data.job && ['succeeded', 'failed', 'cancelled'].includes(data.job.status || '')) {
+          await refreshProject();
+        } else if (response.ok && data.job) {
+          const progress = data.job.progress;
+          setGenerationStatus(`Generation ${data.job.status || 'in progress'}${data.job.currentStep ? ` · ${data.job.currentStep.replaceAll('_', ' ')}` : ''}${progress ? ` · ${progress.completedSteps || 0}/${progress.totalSteps || 0} stages` : ''}`);
+        }
+      } catch {
+        // The next poll recovers from transient network errors.
+      }
+      if (!cancelled) timer = setTimeout(() => void poll(), 15_000);
+    }
+
+    setGenerationStatus('Checking generation status…');
+    void poll();
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, [project, revisionPending]);
 
   const canReview = role === 'owner' || role === 'reviewer';
   const canGenerateRevision = role === 'owner' || role === 'editor';
@@ -317,6 +346,23 @@ export default function ProjectReviewPage() {
       setRevisionError(cause instanceof Error ? cause.message : 'Could not cancel this revision.');
     } finally {
       setRevisionCancelBusy(false);
+    }
+  }
+
+  async function deleteProject() {
+    if (!project || deleteBusy || !window.confirm(`Permanently delete “${project.title}” and its revisions and media?`)) return;
+    setDeleteBusy(true);
+    setDeleteError('');
+    try {
+      const response = await fetch('/api/reels/' + encodeURIComponent(project.id), { method: 'DELETE' });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.message || data.error || 'Could not delete this Reel.');
+      router.push('/projects');
+      router.refresh();
+    } catch (cause) {
+      setDeleteError(cause instanceof Error ? cause.message : 'Could not delete this Reel.');
+    } finally {
+      setDeleteBusy(false);
     }
   }
 
@@ -533,23 +579,30 @@ export default function ProjectReviewPage() {
   }
   return (
     <>
-      <div className="breadcrumb-row"><Link href="/projects"><span aria-hidden="true">‹</span> All projects</Link><span>{isSample ? 'DESIGN PREVIEW' : 'REEL REVIEW'}</span></div>
+      <div className="breadcrumb-row"><Link href="/projects"><span aria-hidden="true">‹</span> All projects</Link><span>REEL REVIEW</span></div>
 
       {!loaded ? (
         <div className="loading-state">Loading your Reel…</div>
       ) : project ? (
         <>
-          {error && !isSample && <div className="legacy-content-note">Showing this browser’s saved copy because the workspace record could not be loaded.</div>}
           <section className="page-intro page-intro-row detail-intro">
             <div>
-              <div className="eyebrow">{isSample ? 'DESIGN PREVIEW · EXISTING SOLAR REEL' : 'REEL REVIEW'}</div>
+              <div className="eyebrow">REEL REVIEW</div>
               <h1>{project.title}</h1>
               <p>{project.topic}</p>
             </div>
-            <Link className="primary-link" href="/">Create another <span aria-hidden="true">↑</span></Link>
+            <div className="detail-actions">
+              <Link className="primary-link" href="/">Create another <span aria-hidden="true">↑</span></Link>
+              {canGenerateRevision && <button className="secondary-button" type="button" onClick={() => void deleteProject()} disabled={deleteBusy || project.status === 'generating'}>
+                {deleteBusy ? 'Deleting…' : project.status === 'deleting' ? 'Finish deleting' : 'Delete Reel'}
+              </button>}
+            </div>
           </section>
+          {project.status === 'deleting' && <div className="error-box" role="status">Deletion cleanup is pending. Use “Finish deleting” to retry it.</div>}
+          {generationStatus && <div className="loading-state" role="status">{generationStatus}</div>}
+          {deleteError && <div className="error-box" role="alert">{deleteError}</div>}
 
-          {!isSample && project.revisionId && (
+          {project.revisionId && (
             <section className="review-panel" aria-label="Revision review">
               <div className="review-panel-top">
                 <div>
@@ -688,6 +741,7 @@ export default function ProjectReviewPage() {
         </>
       ) : (
         <section className="empty-state">
+          {error && <div className="error-box" role="alert">{error}</div>}
           <h2>This Reel isn’t in your workspace.</h2>
           <p>Workspace Reels are stored in MongoDB and are only available to active workspace members.</p>
           <Link className="primary-link" href="/projects">Back to Projects</Link>

@@ -1,9 +1,22 @@
 'use client';
 
 import { useEffect, useState, type FormEvent } from 'react';
-import { DEFAULT_PREFERENCES, readPreferences, savePreferences, type UserPreferences } from '@/lib/client-storage';
+import { DEFAULT_PREFERENCES, type UserPreferences } from '@/lib/reel-types';
+import { loadAccountPreferences } from '@/lib/legacy-preference-migration';
 
 type Voice = { voice_id: string; name: string; labels?: Record<string, string> };
+type UsageReport = {
+  periodDays: number;
+  generations: number;
+  succeeded: number;
+  failed: number;
+  geminiTokens: number;
+  elevenlabsCharacters: number;
+  estimatedCost: number | null;
+  costTrackedJobs: number;
+  costEstimateStatus: 'empty' | 'complete' | 'partial' | 'unavailable';
+  currency: string | null;
+};
 
 const toneOptions = [
   'clear, friendly, and engaging',
@@ -17,13 +30,33 @@ export default function SettingsPage() {
   const [voices, setVoices] = useState<Voice[]>([]);
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [preferencesLoading, setPreferencesLoading] = useState(true);
+  const [usage, setUsage] = useState<UsageReport | null>(null);
 
   useEffect(() => {
-    setPreferences(readPreferences());
-    fetch('/api/voices').then(async (response) => {
-      const data = await response.json();
-      if (response.ok) setVoices(data.voices as Voice[]);
-    }).catch(() => setVoices([]));
+    void (async () => {
+      const [voicesResult, usageResult] = await Promise.allSettled([
+        fetch('/api/voices', { cache: 'no-store' }),
+        fetch('/api/usage?periodDays=30', { cache: 'no-store' }),
+      ]);
+      if (voicesResult.status === 'rejected') throw voicesResult.reason;
+      const voicesResponse = voicesResult.value;
+      const usageResponse = usageResult.status === 'fulfilled' ? usageResult.value : null;
+      const voicesData = await voicesResponse.json();
+      if (!voicesResponse.ok) throw new Error(voicesData.message || voicesData.error || 'Could not load voices.');
+      const loadedVoices = voicesData.voices as Voice[];
+      setVoices(loadedVoices);
+      setPreferences(await loadAccountPreferences(loadedVoices.map((voice) => voice.voice_id)));
+      if (usageResponse?.ok) {
+        const usageData = await usageResponse.json();
+        setUsage(usageData as UsageReport);
+      }
+      setPreferencesLoading(false);
+    })().catch(() => {
+      setError('Could not load your account settings.');
+      setPreferencesLoading(false);
+    });
   }, []);
 
   function update<K extends keyof UserPreferences>(key: K, value: UserPreferences[K]) {
@@ -31,11 +64,26 @@ export default function SettingsPage() {
     setSaved(false);
   }
 
-  function save(event: FormEvent<HTMLFormElement>) {
+  async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const didSave = savePreferences(preferences);
-    setSaved(didSave);
-    setError(didSave ? '' : 'Your browser could not save these preferences.');
+    setSaving(true);
+    setSaved(false);
+    setError('');
+    try {
+      const response = await fetch('/api/preferences', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(preferences),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.message || data.error || 'Could not save preferences.');
+      setPreferences({ ...DEFAULT_PREFERENCES, ...data.preferences });
+      setSaved(true);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Could not save preferences.');
+    } finally {
+      setSaving(false);
+    }
   }
 
   return (
@@ -52,7 +100,7 @@ export default function SettingsPage() {
             <div className="settings-card-heading"><div><span className="section-number">01</span><div><h2>Creation defaults</h2><p>Used as a starting point for each new Reel.</p></div></div></div>
             <div className="settings-control">
               <label htmlFor="default-audience">Audience</label>
-              <input id="default-audience" value={preferences.audience} onChange={(event) => update('audience', event.target.value)} maxLength={120} />
+              <input id="default-audience" value={preferences.audience} onChange={(event) => update('audience', event.target.value)} maxLength={200} />
               <span>Example: Indian school and early college students</span>
             </div>
             <div className="settings-control">
@@ -70,8 +118,8 @@ export default function SettingsPage() {
               <span>You can change the voice before generating each Reel.</span>
             </div>
             <div className="settings-form-actions">
-              {saved && <span className="saved-message" role="status">Preferences saved in this browser.</span>}
-              <button className="primary-button" type="submit">Save preferences</button>
+              {saved && <span className="saved-message" role="status">Preferences saved to your account.</span>}
+              <button className="primary-button" type="submit" disabled={saving || preferencesLoading}>{preferencesLoading ? 'Loading…' : saving ? 'Saving…' : 'Save preferences'}</button>
             </div>
             {error && <div className="error-box" role="alert">{error}</div>}
           </section>
@@ -88,14 +136,24 @@ export default function SettingsPage() {
 
           <section className="privacy-card">
             <div className="privacy-icon" aria-hidden="true">i</div>
-            <div><h2>Local storage</h2><p>Your preferences and project list are stored in this browser. Generated audio and video files are saved in the project’s local generated folder.</p></div>
+            <div><h2>Workspace data</h2><p>Your preferences are saved to your account, and Reel details and media reports are stored in the authenticated workspace.</p></div>
+          </section>
+
+          <section className="settings-card output-card">
+            <div className="settings-card-heading"><div><span className="section-number">03</span><div><h2>Usage · last 30 days</h2><p>Workspace generation and provider usage.</p></div></div></div>
+            {usage ? <>
+              <div className="setting-summary"><span>Generations</span><strong>{usage.generations} <small>({usage.succeeded} completed · {usage.failed} failed)</small></strong></div>
+              <div className="setting-summary"><span>Gemini tokens</span><strong>{usage.geminiTokens.toLocaleString('en-IN')}</strong></div>
+              <div className="setting-summary"><span>ElevenLabs characters</span><strong>{usage.elevenlabsCharacters.toLocaleString('en-IN')}</strong></div>
+              <div className="setting-summary"><span>Estimated cost</span><strong>{usage.estimatedCost === null ? usage.costEstimateStatus === 'empty' ? 'No generation data' : usage.costEstimateStatus === 'partial' ? `Incomplete · ${usage.costTrackedJobs}/${usage.generations} tracked` : 'Rates not configured or usage incomplete' : `${usage.currency || 'USD'} ${usage.estimatedCost.toFixed(4)}`}</strong></div>
+            </> : <p className="fixed-format-note">Usage report unavailable.</p>}
           </section>
         </aside>
       </form>
 
       <footer className="page-footer">
-        <span>Settings apply to this browser only.</span>
-        <span>Team accounts and shared workspaces are not enabled in this prototype.</span>
+        <span>Preferences apply to your account.</span>
+        <span>Workspace usage is visible to active members.</span>
       </footer>
     </>
   );

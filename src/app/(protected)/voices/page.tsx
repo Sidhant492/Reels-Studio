@@ -2,7 +2,8 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { readPreferences, savePreferences } from '@/lib/client-storage';
+import { DEFAULT_PREFERENCES, type UserPreferences } from '@/lib/reel-types';
+import { loadAccountPreferences } from '@/lib/legacy-preference-migration';
 
 type Voice = { voice_id: string; name: string; labels?: Record<string, string>; category?: string };
 type Filter = 'all' | 'female' | 'male';
@@ -15,13 +16,18 @@ export default function VoicesPage() {
   const [filter, setFilter] = useState<Filter>('all');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [preferences, setPreferences] = useState<UserPreferences>(DEFAULT_PREFERENCES);
+  const [savingVoiceId, setSavingVoiceId] = useState('');
 
   useEffect(() => {
-    setDefaultVoiceId(readPreferences().defaultVoiceId);
-    fetch('/api/voices').then(async (response) => {
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || 'Could not load voices.');
-      setVoices(data.voices as Voice[]);
+    void fetch('/api/voices', { cache: 'no-store' }).then(async (voicesResponse) => {
+      const voicesData = await voicesResponse.json();
+      if (!voicesResponse.ok) throw new Error(voicesData.message || voicesData.error || 'Could not load voices.');
+      const loadedVoices = voicesData.voices as Voice[];
+      const loadedPreferences = await loadAccountPreferences(loadedVoices.map((voice) => voice.voice_id));
+      setPreferences(loadedPreferences);
+      setDefaultVoiceId(loadedPreferences.defaultVoiceId);
+      setVoices(loadedVoices);
     }).catch((cause: Error) => setError(cause.message)).finally(() => setLoading(false));
   }, []);
 
@@ -32,11 +38,25 @@ export default function VoicesPage() {
     return matchesFilter && (!query.trim() || searchable.includes(query.trim().toLowerCase()));
   }), [voices, filter, query]);
 
-  function useVoice(voiceId: string) {
-    const preferences = readPreferences();
-    savePreferences({ ...preferences, defaultVoiceId: voiceId });
-    setDefaultVoiceId(voiceId);
-    router.push('/');
+  async function useVoice(voiceId: string) {
+    setSavingVoiceId(voiceId);
+    setError('');
+    try {
+      const response = await fetch('/api/preferences', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ ...preferences, defaultVoiceId: voiceId }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.message || 'Could not save this default voice.');
+      setPreferences({ ...DEFAULT_PREFERENCES, ...data.preferences });
+      setDefaultVoiceId(voiceId);
+      router.push('/');
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Could not save this default voice.');
+    } finally {
+      setSavingVoiceId('');
+    }
   }
 
   return (
@@ -79,8 +99,8 @@ export default function VoicesPage() {
                   <p>{accent} accent <span>·</span> {gender}</p>
                   <div className="voice-tags"><span>{gender}</span><span>{accent}</span>{voice.category && <span>{voice.category}</span>}</div>
                 </div>
-                <button className={selected ? 'secondary-button selected-voice' : 'secondary-button'} type="button" onClick={() => useVoice(voice.voice_id)}>
-                  {selected ? 'Use this voice' : 'Make default'}
+                <button className={selected ? 'secondary-button selected-voice' : 'secondary-button'} type="button" onClick={() => void useVoice(voice.voice_id)} disabled={Boolean(savingVoiceId)}>
+                  {savingVoiceId === voice.voice_id ? 'Saving…' : selected ? 'Use this voice' : 'Make default'}
                 </button>
               </article>
             );
