@@ -1,10 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { readFile, stat } from 'node:fs/promises';
+import { readFile, rm, stat, unlink } from 'node:fs/promises';
 import { ObjectId } from 'mongodb';
 import { getMongoDb } from './mongodb';
 import type { ReelPlan, TimedScene } from './types';
-import { getPrivateMediaPath } from './media-storage';
-import { removePrivateMediaObject, uploadPrivateMedia } from './r2-storage';
+import { getGenerationArtifactDirectory, getPrivateMediaPath } from './media-storage';
+import { deleteGenerationArtifacts, hasR2StorageConfigured, removePrivateMediaObject, uploadPrivateMedia } from './r2-storage';
 
 export const GENERATION_STEPS = [
   'planning',
@@ -56,6 +56,9 @@ export async function ensureReelIndexes() {
         db.collection('reel_revisions').createIndex({ workspaceId: 1, reelId: 1, version: 1 }, { unique: true }),
         db.collection('generation_jobs').createIndex({ workspaceId: 1, idempotencyKey: 1 }, { unique: true }),
         db.collection('generation_jobs').createIndex({ workspaceId: 1, reelId: 1, createdAt: -1 }),
+        db.collection('generation_jobs').createIndex({ workspaceId: 1, createdAt: -1 }),
+        db.collection('usage_events').createIndex({ workspaceId: 1, sourceJobId: 1 }, { unique: true }),
+        db.collection('usage_events').createIndex({ workspaceId: 1, createdAt: -1 }),
         db.collection('reel_revisions').createIndex(
           { workspaceId: 1, generationJobId: 1 },
           { unique: true, partialFilterExpression: { generationJobId: { $type: 'objectId' } } },
@@ -139,11 +142,14 @@ export async function createGenerationRecords(input: StartGenerationInput) {
     },
     providerRequestIds: { gemini: null, elevenlabs: null },
     usage: {
+      geminiInputTokens: null,
+      geminiOutputTokens: null,
       geminiTokens: null,
       geminiPlanAttempts: null,
       elevenlabsCharacters: null,
       estimatedCost: null,
       currency: null,
+      costEstimateComplete: false,
     },
     preflight: null,
     error: null,
@@ -254,11 +260,14 @@ export async function createRevisionGenerationRecords(input: {
     voiceProfileSnapshot: voiceSnapshot,
     providerRequestIds: { gemini: null, elevenlabs: null },
     usage: {
+      geminiInputTokens: null,
+      geminiOutputTokens: null,
       geminiTokens: null,
       geminiPlanAttempts: null,
       elevenlabsCharacters: null,
       estimatedCost: null,
       currency: null,
+      costEstimateComplete: false,
     },
     preflight: null,
     error: null,
@@ -423,7 +432,7 @@ export async function createSceneRenderGenerationRecords(input: {
     promptSnapshot: sourceRevision.promptSnapshot || { topic: reel.topic, audience: reel.audience, tone: reel.tone },
     voiceProfileSnapshot: sourceRevision.voiceProfileSnapshot || {},
     providerRequestIds: { gemini: null, elevenlabs: null },
-    usage: { geminiTokens: null, geminiPlanAttempts: null, elevenlabsCharacters: null, estimatedCost: null, currency: null },
+    usage: { geminiInputTokens: null, geminiOutputTokens: null, geminiTokens: null, geminiPlanAttempts: null, elevenlabsCharacters: null, estimatedCost: null, currency: null, costEstimateComplete: false },
     preflight: sourceRevision.preflight || null,
     error: null,
     createdAt: now,
@@ -585,6 +594,9 @@ export async function createRevisionFromPlan(input: {
         $set: {
           revisionId,
           preflight: input.plan.preflight,
+          'usage.geminiInputTokens': input.plan.usage?.geminiInputTokens ?? null,
+          'usage.geminiOutputTokens': input.plan.usage?.geminiOutputTokens ?? null,
+          'usage.geminiTokens': input.plan.usage?.geminiTokens ?? null,
           'usage.geminiPlanAttempts': input.plan.preflight.attempts,
           updatedAt: now,
         },
@@ -622,16 +634,53 @@ export async function updateRevisionAlignment(input: {
 export async function updateGenerationUsage(input: {
   workspaceId: string;
   jobId: string;
+  geminiInputTokens?: number | null;
+  geminiOutputTokens?: number | null;
+  geminiTokens?: number | null;
   elevenlabsCharacters?: number;
   elevenlabsRequestId?: string | null;
 }) {
-  const set: Record<string, unknown> = { updatedAt: new Date() };
-  if (input.elevenlabsCharacters !== undefined) set['usage.elevenlabsCharacters'] = input.elevenlabsCharacters;
+  const jobs = (await getMongoDb()).collection('generation_jobs');
+  const filter = { _id: toObjectId(input.jobId), workspaceId: toObjectId(input.workspaceId) };
+  const job = await jobs.findOne(filter);
+  if (!job) return;
+
+  const usage = { ...(job.usage || {}) } as Record<string, unknown>;
+  for (const field of ['geminiInputTokens', 'geminiOutputTokens', 'geminiTokens', 'elevenlabsCharacters'] as const) {
+    if (input[field] !== undefined) usage[field] = input[field];
+  }
+  const readRate = (name: string) => {
+    const value = process.env[name]?.trim() || '';
+    if (!value) return null;
+    const rate = Number(value);
+    return Number.isFinite(rate) && rate >= 0 ? rate : null;
+  };
+  const inputRate = readRate('GEMINI_INPUT_USD_PER_MILLION_TOKENS');
+  const outputRate = readRate('GEMINI_OUTPUT_USD_PER_MILLION_TOKENS');
+  const speechRate = readRate('ELEVENLABS_USD_PER_1000_CHARACTERS');
+  const inputTokens = usage.geminiInputTokens;
+  const outputTokens = usage.geminiOutputTokens;
+  const characters = usage.elevenlabsCharacters;
+  const complete = inputRate !== null && outputRate !== null && speechRate !== null
+    && typeof inputTokens === 'number' && Number.isFinite(inputTokens)
+    && typeof outputTokens === 'number' && Number.isFinite(outputTokens)
+    && typeof characters === 'number' && Number.isFinite(characters);
+  const estimatedCost = complete
+    ? Math.round((Number(inputTokens) * inputRate / 1_000_000 + Number(outputTokens) * outputRate / 1_000_000 + Number(characters) * speechRate / 1_000) * 1e8) / 1e8
+    : null;
+
+  const set: Record<string, unknown> = {
+    updatedAt: new Date(),
+    'usage.geminiInputTokens': usage.geminiInputTokens ?? null,
+    'usage.geminiOutputTokens': usage.geminiOutputTokens ?? null,
+    'usage.geminiTokens': usage.geminiTokens ?? null,
+    'usage.elevenlabsCharacters': usage.elevenlabsCharacters ?? null,
+    'usage.estimatedCost': estimatedCost,
+    'usage.currency': complete ? 'USD' : null,
+    'usage.costEstimateComplete': complete,
+  };
   if (input.elevenlabsRequestId !== undefined) set['providerRequestIds.elevenlabs'] = input.elevenlabsRequestId;
-  await (await getMongoDb()).collection('generation_jobs').updateOne(
-    { _id: toObjectId(input.jobId), workspaceId: toObjectId(input.workspaceId) },
-    { $set: set },
-  );
+  await jobs.updateOne(filter, { $set: set });
 }
 
 export type LocalMediaInput = {
@@ -1178,7 +1227,7 @@ export async function createDraftGenerationRecords(input: {
       modelId,
     },
     providerRequestIds: { gemini: null, elevenlabs: null },
-    usage: { geminiTokens: null, geminiPlanAttempts: null, elevenlabsCharacters: null, estimatedCost: null, currency: null },
+    usage: { geminiInputTokens: null, geminiOutputTokens: null, geminiTokens: null, geminiPlanAttempts: null, elevenlabsCharacters: null, estimatedCost: null, currency: null, costEstimateComplete: false },
     preflight: null,
     error: null,
     createdAt: now,
@@ -1423,7 +1472,7 @@ function isoDate(value: unknown) {
 }
 
 function serializeReel(reel: Record<string, any>, revision: Record<string, any> | null, assets: Record<string, any>[], job?: Record<string, any> | null) {
-  const activeAssets = assets.filter((asset) => !asset.deletedAt);
+  const activeAssets = reel.status === 'deleting' ? [] : assets.filter((asset) => !asset.deletedAt);
   const currentRevisionId = revision?._id ? String(revision._id) : null;
   const currentRevisionAssets = currentRevisionId
     ? activeAssets.filter((asset) => String(asset.revisionId) === currentRevisionId)
@@ -1566,6 +1615,91 @@ export async function getWorkspaceReel(workspaceIdValue: string, reelIdValue: st
       ? latestChangeRequest.review.comment
       : null,
   };
+}
+
+export async function deleteWorkspaceReel(workspaceIdValue: string, reelIdValue: string) {
+  await ensureReelIndexes();
+  if (!ObjectId.isValid(reelIdValue)) return { status: 'not_found' as const };
+  const db = await getMongoDb();
+  const workspaceId = toObjectId(workspaceIdValue);
+  const reelId = toObjectId(reelIdValue);
+  const reels = db.collection('reels');
+  let reel = await reels.findOne({ _id: reelId, workspaceId });
+  if (!reel) return { status: 'not_found' as const };
+  if (reel.status === 'generating') return { status: 'generation_active' as const };
+
+  if (reel.status !== 'deleting') {
+    const marked = await reels.updateOne(
+      { _id: reelId, workspaceId, status: reel.status },
+      { $set: { status: 'deleting', deleteStartedAt: new Date() } },
+    );
+    if (!marked.matchedCount) {
+      reel = await reels.findOne({ _id: reelId, workspaceId });
+      if (!reel) return { status: 'not_found' as const };
+      if (reel.status === 'generating') return { status: 'generation_active' as const };
+      if (reel.status !== 'deleting') return { status: 'retry' as const };
+    }
+  }
+
+  const [assets, jobs] = await Promise.all([
+    db.collection('media_assets').find({ workspaceId, reelId }).toArray(),
+    db.collection('generation_jobs').find({ workspaceId, reelId }).toArray(),
+  ]);
+  const hasRemoteMedia = assets.some((asset) => asset.storage?.provider === 'r2');
+  if (hasRemoteMedia && !hasR2StorageConfigured()) throw new Error('R2 configuration is required to delete this Reel media.');
+
+  await Promise.all(assets.map(async (asset) => {
+    if (asset.storage?.provider === 'r2') {
+      if (typeof asset.storage.objectKey !== 'string' || !asset.storage.objectKey) {
+        throw new Error('A Reel media object is missing its R2 object key.');
+      }
+      await removePrivateMediaObject(asset.storage.objectKey);
+    } else if (asset.storage?.provider === 'local') {
+      const filePath = getPrivateMediaPath(String(asset.mediaId || ''), asset.kind === 'audio' ? 'audio' : 'video');
+      if (!filePath) throw new Error('A Reel media record has an invalid local media ID.');
+      await unlink(filePath).catch((error) => {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      });
+    } else {
+      throw new Error('A Reel media record has an unsupported storage provider.');
+    }
+  }));
+
+  await Promise.all(jobs.map(async (job) => {
+    const jobId = String(job._id);
+    await deleteGenerationArtifacts(jobId);
+    await rm(getGenerationArtifactDirectory(jobId), { recursive: true, force: true });
+  }));
+
+  await Promise.all(jobs.map(async (job) => {
+    await db.collection('generation_jobs').updateOne(
+      { _id: job._id, workspaceId },
+      { $set: { usageSnapshotted: true } },
+    );
+    await db.collection('usage_events').updateOne(
+      { workspaceId, sourceJobId: job._id },
+      { $set: {
+        createdAt: job.createdAt,
+        status: job.status,
+        usage: {
+          geminiInputTokens: job.usage?.geminiInputTokens ?? null,
+          geminiOutputTokens: job.usage?.geminiOutputTokens ?? null,
+          geminiTokens: job.usage?.geminiTokens ?? null,
+          elevenlabsCharacters: job.usage?.elevenlabsCharacters ?? null,
+          estimatedCost: job.usage?.estimatedCost ?? null,
+          currency: job.usage?.currency ?? null,
+          costEstimateComplete: job.usage?.costEstimateComplete === true,
+        },
+      } },
+      { upsert: true },
+    );
+  }));
+
+  await db.collection('media_assets').deleteMany({ workspaceId, reelId });
+  await db.collection('reel_revisions').deleteMany({ workspaceId, reelId });
+  await db.collection('generation_jobs').deleteMany({ workspaceId, reelId });
+  await reels.deleteOne({ _id: reelId, workspaceId, status: 'deleting' });
+  return { status: 'deleted' as const };
 }
 
 export async function reviewWorkspaceRevision(input: {

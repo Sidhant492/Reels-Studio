@@ -30,6 +30,13 @@ Local development explicitly uses Inngest Dev Server mode. The app returns `202 
 - In `auto` mode local development renders on the app host, while Vercel/production uses an ephemeral Vercel Sandbox with Node 22. The Inngest route has a 300-second Vercel function limit, Inngest checkpointing returns after 240 seconds, and Sandbox sessions are capped at 180 seconds to leave time for bundling, transferring the render, and persisting media. The sandbox installs the pinned Remotion renderer before private render inputs are copied, then disables network access for the render. For repeat renders, link the project and authenticate with Vercel Sandbox, run `npm run remotion:sandbox:snapshot`, and set the printed `REMOTION_SANDBOX_SNAPSHOT_ID` in deployment/local environment; this skips package and browser setup per render. Snapshots expire after 30 days and should be rebuilt when the Remotion version changes. Without a snapshot ID the renderer provisions the sandbox on demand. To exercise it from a local app, set `REMOTION_RENDERER=sandbox`; `auto` keeps local development on the local renderer.
 - Reviewer-approved scripts and storyboards are saved as immutable revisions. Editors can change a scene's heading, caption, layout, and visual labels; scene-only jobs reuse the saved script, narration audio, and timings, and render a new video revision without calling Gemini or ElevenLabs.
 
+## Workspace data and safeguards
+
+- Reels and preferences load from authenticated workspace APIs. Preferences are stored per member in MongoDB; older browser preferences and Reels are migrated once and cleared only after the server save succeeds. Session storage is used only to resume an uncertain in-progress request.
+- Full and scene generation routes share a MongoDB-backed limit of five requests per member per ten minutes. The usage panel reports Gemini tokens, ElevenLabs characters, and configured cost estimates for the last 30 days.
+- To show estimated USD costs, configure `GEMINI_INPUT_USD_PER_MILLION_TOKENS`, `GEMINI_OUTPUT_USD_PER_MILLION_TOKENS`, and `ELEVENLABS_USD_PER_1000_CHARACTERS` using the rates for your provider accounts. Estimates remain hidden if any job in the period lacks complete usage data.
+- Owner and editor members can delete completed Reels from the review page. Deletion removes scripts, revisions, jobs, and private media; active generation must be cancelled first. A usage-only record remains for workspace accounting. Automatic expiry is not configured until the team chooses a retention period.
+
 ## Useful commands
 
 - `npm run dev` — run the Next.js app.

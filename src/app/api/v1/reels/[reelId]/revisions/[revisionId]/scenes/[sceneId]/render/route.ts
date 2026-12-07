@@ -4,6 +4,8 @@ import { readV1JsonObject, v1Error, v1Json, v1WorkspaceAccessError } from '@/lib
 import { createSceneRenderGenerationRecords, getWorkspaceReel } from '@/lib/reel-repository';
 import { getWorkspaceAccess, hasTrustedRequestOrigin } from '@/lib/workspace';
 import { verifyGenerationStorageWritable } from '@/lib/r2-storage';
+import { logApiFailure } from '@/lib/observability';
+import { checkWorkspaceRateLimit } from '@/lib/rate-limit';
 
 export const runtime = 'nodejs';
 
@@ -20,6 +22,9 @@ export async function POST(request: Request, context: RouteContext) {
   if (access.context.role === 'reviewer') {
     return v1Error(requestId, 'ROLE_NOT_ALLOWED', 'Reviewers cannot edit Reel scenes.', 403);
   }
+  const rateLimit = await checkWorkspaceRateLimit({ workspaceId: access.context.workspace.id, userId: access.context.user.id, action: 'generation', limit: 5, windowMs: 10 * 60 * 1000 }, requestId);
+  if (rateLimit.status === 'limited') return v1Error(requestId, 'RATE_LIMITED', 'Too many generation requests. Try again after the current limit window.', 429, { retryAfterSeconds: rateLimit.retryAfterSeconds });
+  if (rateLimit.status === 'unavailable') return v1Error(requestId, 'RATE_LIMIT_UNAVAILABLE', 'Generation is temporarily unavailable while request limits are checked.', 503);
   const idempotencyKey = request.headers.get('idempotency-key')?.trim() || '';
   if (!idempotencyKey || idempotencyKey.length > 128) {
     return v1Error(requestId, 'INVALID_IDEMPOTENCY_KEY', 'Send a valid Idempotency-Key header.', 400);
@@ -95,7 +100,8 @@ export async function POST(request: Request, context: RouteContext) {
     return v1Json({ reelId: records.reelId, revisionId: records.revisionId, jobId: records.jobId, status: 'queued', requestId }, 202, {
       location: `/api/v1/jobs/${records.jobId}`,
     });
-  } catch {
+  } catch (error) {
+    logApiFailure(requestId, '/api/v1/reels/:reelId/revisions/:revisionId/scenes/:sceneId/render', error);
     return v1Error(requestId, 'SCENE_RENDER_UNAVAILABLE', 'Could not create the scene-render job.', 503);
   }
 }

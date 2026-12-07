@@ -298,7 +298,7 @@ All reads and writes include workspaceId. Inngest events carry record IDs, not A
 
 ## 10. Deferred endpoints
 
-Scene-level edits, source-search/citation endpoints, Instagram publishing, user-facing account settings, billing, and public sign-up are deferred until the internal generation and review workflow is stable.
+Source-search/citation endpoints, Instagram publishing, billing, and public sign-up are deferred until the internal generation and review workflow is stable.
 
 ## References
 
@@ -313,7 +313,7 @@ Scene-level edits, source-search/citation endpoints, Instagram publishing, user-
 
 ## 11. Implemented persistence endpoints
 
-These endpoints are the current internal prototype surface. The versioned voice catalog, Reel draft/list/detail/edit, generation, job status, and cancellation routes are implemented. A signed R2 asset-URL endpoint remains future work.
+These endpoints are the current internal prototype surface. The versioned voice catalog, Reel draft/list/detail/edit, generation, job status, cancellation, and signed R2 asset-URL routes are implemented.
 
 | Method and path | Purpose |
 |---|---|
@@ -325,6 +325,9 @@ These endpoints are the current internal prototype surface. The versioned voice 
 | GET `/api/media/:mediaId?kind=audio|video` | Stream an authorized workspace media file with byte-range support |
 | POST /api/reels/:reelId/revisions/:revisionId/review | Save an owner/reviewer approval or change request and comment |
 | POST `/api/reels/:reelId/regenerate` | Create a new Reel revision from an updated prompt and the saved reviewer feedback |
+| DELETE `/api/reels/:reelId` | Delete a Reel’s scripts, revisions, jobs, and media while retaining minimal usage accounting |
+| GET, PUT `/api/preferences` | Read or save account-scoped audience, tone, and approved default voice |
+| GET `/api/usage?periodDays=30` | Read workspace provider usage and configured cost estimates |
 | GET `/api/v1/voices` | Return enabled, approved environment-configured workspace voices without provider requests |
 | GET, POST `/api/v1/reels` | List paginated workspace Reels or create an ungenerated 9:16 draft |
 | GET, PATCH `/api/v1/reels/:reelId` | Read a Reel with revision summaries or edit an unrevised draft |
@@ -335,7 +338,7 @@ These endpoints are the current internal prototype surface. The versioned voice 
 
 The create page sends an `Idempotency-Key`. Repeating a successful key returns the existing Reel; repeating a key while its job is queued/running returns the existing job ID and safely dispatches the same stable Inngest event. A dispatch error returns the saved job and Reel IDs so the same request can be retried. A failed generation is stored with a failed job and Reel status; users need a new key to request another run.
 
-Generation runs through Inngest durable steps with MongoDB-backed progress and a maximum of two concurrent jobs per workspace. Queued jobs are not marked stale by the app while waiting for Inngest capacity; only claimed `running` jobs are eligible for stale-job recovery. Cancellation updates job state and signals Inngest; an active stage may finish before cancellation takes effect at a step boundary. Automatic workflow retries are disabled to avoid duplicate paid provider calls after uncertain failures. Media metadata is in MongoDB; speech intermediates and media bytes remain on local disk, so production multi-instance hosting requires durable object storage and remote render storage.
+Generation runs through Inngest durable steps with MongoDB-backed progress and a maximum of two concurrent jobs per workspace. Queued jobs are not marked stale by the app while waiting for Inngest capacity; only claimed `running` jobs are eligible for stale-job recovery. Cancellation updates job state and signals Inngest; an active stage may finish before cancellation takes effect at a step boundary. Automatic workflow retries are disabled to avoid duplicate paid provider calls after uncertain failures. Media metadata is in MongoDB; production speech artifacts and media bytes are kept in private R2, with Vercel `/tmp` used only for staging.
 
 The Projects page requests 50 Reels at a time and provides a “Load older Reels” control while more results exist. Cursor ordering uses `createdAt` plus the MongoDB `_id` tie-breaker so adjacent pages do not skip records with matching timestamps.
 
@@ -343,3 +346,7 @@ The Projects page requests 50 Reels at a time and provides a “Load older Reels
 Generated Reels remain in needs_review until an owner or reviewer approves them. Requesting changes stores the reviewer comment and returns the Reel to draft.
 
 When changes are requested, an owner or editor can submit an updated prompt to `/api/reels/:reelId/regenerate` with an `Idempotency-Key`. The server includes the stored reviewer comment in Gemini’s revision instructions and creates a new numbered revision on the same Reel. Previous revisions and media remain in history. Retrying an uncertain request with the same key reuses the same generation job.
+
+The UI reads Reels and preferences from authenticated APIs. Legacy browser data is migrated once and removed only after successful server persistence. Full and scene generation routes share a MongoDB-backed limit of five requests per member per ten minutes. Errors carry request IDs and generate privacy-safe structured server logs. Estimated costs are shown only when Gemini input/output and ElevenLabs per-character rates are configured.
+
+Reel deletion removes prompt/script/revision/job documents and private media objects. A failed cleanup remains marked as `deleting` and can be retried; active generations must be cancelled first. A usage-only ledger remains for workspace accounting. No automatic data expiry is configured until the team selects a retention period.

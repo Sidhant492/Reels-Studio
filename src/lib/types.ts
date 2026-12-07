@@ -23,6 +23,11 @@ export type ReelPlan = {
   script: string;
   scenes: ReelScene[];
   preflight: ReelPreflight;
+  usage?: {
+    geminiInputTokens: number;
+    geminiOutputTokens: number;
+    geminiTokens: number;
+  };
 };
 
 export type TimedScene = ReelScene & {

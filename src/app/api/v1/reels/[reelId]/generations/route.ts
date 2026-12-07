@@ -8,6 +8,8 @@ import {
 } from '@/lib/reel-repository';
 import { getWorkspaceAccess, hasTrustedRequestOrigin } from '@/lib/workspace';
 import { verifyGenerationStorageWritable } from '@/lib/r2-storage';
+import { logApiFailure } from '@/lib/observability';
+import { checkWorkspaceRateLimit } from '@/lib/rate-limit';
 
 export const runtime = 'nodejs';
 
@@ -23,6 +25,9 @@ export async function POST(request: Request, context: RouteContext) {
   if (access.context.role === 'reviewer') {
     return v1Error(requestId, 'ROLE_NOT_ALLOWED', 'Reviewers cannot generate Reels.', 403);
   }
+  const rateLimit = await checkWorkspaceRateLimit({ workspaceId: access.context.workspace.id, userId: access.context.user.id, action: 'generation', limit: 5, windowMs: 10 * 60 * 1000 }, requestId);
+  if (rateLimit.status === 'limited') return v1Error(requestId, 'RATE_LIMITED', 'Too many generation requests. Try again after the current limit window.', 429, { retryAfterSeconds: rateLimit.retryAfterSeconds });
+  if (rateLimit.status === 'unavailable') return v1Error(requestId, 'RATE_LIMIT_UNAVAILABLE', 'Generation is temporarily unavailable while request limits are checked.', 503);
   const body = await readV1JsonObject(request);
   if (!body || Object.keys(body).some((key) => key !== 'voiceProfileId')) {
     return v1Error(requestId, 'INVALID_JSON', 'Provide a JSON object with only voiceProfileId.', 400);
@@ -100,7 +105,8 @@ export async function POST(request: Request, context: RouteContext) {
     return v1Json({ reelId: records.reelId, jobId: records.jobId, status: 'queued', requestId }, 202, {
       location: `/api/v1/jobs/${records.jobId}`,
     });
-  } catch {
+  } catch (error) {
+    logApiFailure(requestId, '/api/v1/reels/:reelId/generations', error);
     return v1Error(requestId, 'JOB_DISPATCH_FAILED', 'The generation is saved but could not be queued. Retry with the same Idempotency-Key.', 503);
   }
 }

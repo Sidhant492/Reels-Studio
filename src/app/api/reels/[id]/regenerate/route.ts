@@ -3,12 +3,15 @@ import { enqueueGenerationJob } from '@/lib/generation-workflow';
 import { createRevisionGenerationRecords, getWorkspaceReel } from '@/lib/reel-repository';
 import { getWorkspaceAccess, hasTrustedRequestOrigin, workspaceAccessError } from '@/lib/workspace';
 import { verifyGenerationStorageWritable } from '@/lib/r2-storage';
+import { createRequestId, logApiFailure } from '@/lib/observability';
+import { checkWorkspaceRateLimit, workspaceRateLimitResponse } from '@/lib/rate-limit';
 
 export const runtime = 'nodejs';
 
 type RouteContext = { params: Promise<{ id: string }> };
 
 export async function POST(request: Request, context: RouteContext) {
+  const requestId = createRequestId();
   if (!hasTrustedRequestOrigin(request)) {
     return NextResponse.json({ error: 'UNTRUSTED_ORIGIN', message: 'Request origin was not accepted.' }, { status: 403 });
   }
@@ -18,6 +21,8 @@ export async function POST(request: Request, context: RouteContext) {
   if (access.context.role === 'reviewer') {
     return NextResponse.json({ error: 'ROLE_NOT_ALLOWED', message: 'Reviewers cannot generate Reel revisions.' }, { status: 403 });
   }
+  const rateLimit = await checkWorkspaceRateLimit({ workspaceId: access.context.workspace.id, userId: access.context.user.id, action: 'generation', limit: 5, windowMs: 10 * 60 * 1000 }, requestId);
+  if (rateLimit.status !== 'allowed') return workspaceRateLimitResponse(rateLimit, requestId);
   const idempotencyKey = request.headers.get('idempotency-key')?.trim() || '';
   if (!idempotencyKey || idempotencyKey.length > 128) {
     return NextResponse.json({ error: 'INVALID_IDEMPOTENCY_KEY', message: 'Send a valid Idempotency-Key header.' }, { status: 400 });
@@ -102,7 +107,8 @@ export async function POST(request: Request, context: RouteContext) {
       }, { status: 503 });
     }
     return NextResponse.json({ reelId: records.reelId, jobId: records.jobId, status: 'queued' }, { status: 202 });
-  } catch {
-    return NextResponse.json({ error: 'GENERATION_UNAVAILABLE', message: 'Could not create the revision generation job.', reelId: id }, { status: 503 });
+  } catch (error) {
+    logApiFailure(requestId, '/api/reels/:id/regenerate', error);
+    return NextResponse.json({ error: 'GENERATION_UNAVAILABLE', message: 'Could not create the revision generation job.', reelId: id, requestId }, { status: 503 });
   }
 }

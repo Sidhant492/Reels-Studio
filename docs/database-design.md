@@ -102,7 +102,7 @@ The stable, user-facing record for one requested explainer.
   "language": "en-IN",
   "targetDurationSeconds": { "min": 60, "max": 90 },
   "aspectRatio": "9:16",
-  "status": "draft | generating | needs_review | ready | failed | needs_media | archived",
+  "status": "draft | generating | needs_review | ready | failed | needs_media | archived | deleting",
   "currentRevisionId": "ObjectId | null",
   "currentJobId": "ObjectId | null",
   "createdAt": "Date",
@@ -355,8 +355,16 @@ The authenticated prototype now uses MongoDB for the shared workspace, Reels, re
 
 Generation routes save a queued job and return after Inngest accepts the event. The worker atomically claims queued jobs, then persists named planning, preflight, synthesizing, aligning, rendering, and media-recording stages. The job stores the preflight result, revision snapshot, provider usage/request ID, media records, and final Reel/job status. `GET /api/jobs/:jobId` and `GET /api/v1/jobs/:jobId` return step progress; only running jobs are eligible for stale-job recovery, so queue delay does not expire a saved job. Automatic whole-workflow retries are disabled to avoid duplicate paid provider calls if a provider result is uncertain. Cancellation marks the job cancelled and signals Inngest; an in-flight stage can finish before cancellation takes effect.
 
-Each media_assets record includes the workspace, Reel, revision, job, media ID, content type, byte size, SHA-256 checksum, duration, and video dimensions/codec. The current storage provider is `local`; files live under the ignored `.data/generated` directory. Existing browser-saved Reels are imported into the workspace the first time Projects loads. Legacy imports have no synthetic generation job; their revision and available media are marked as imported history.
+Each media_assets record includes the workspace, Reel, revision, job, media ID, content type, byte size, SHA-256 checksum, duration, and video dimensions/codec. Local development stores files under `.data/generated`; production stores media in private R2. Existing browser-saved Reels are imported into the workspace the first time Projects loads. Legacy imports have no synthetic generation job; their revision and available media are marked as imported history.
 
-Media files and the resumable speech artifact remain on local disk. A deployed multi-instance or serverless app must move these bytes to durable object storage such as R2 and run rendering in durable remote compute before it can serve and resume the same Reels reliably across instances.
+For Vercel, generation staging uses `/tmp`, resumable speech/audio/video artifacts use private R2, and rendering runs in Vercel Sandbox. Temporary artifacts are removed after generation; Reel media remains in R2 until the Reel is deleted.
 
 Review workflow: a generated Reel enters needs_review; an owner or reviewer can approve it to ready or request changes, which returns the Reel to draft. An owner or editor can then submit a new prompt through `/api/reels/:reelId/regenerate`; the server adds the stored review comment to the prompt snapshot and creates a new immutable revision on the same Reel. The earlier revision and media remain intact.
+
+## 10. UI persistence and production safeguards (2026-12-08)
+
+- `user_preferences` stores `{ workspaceId, userId, preferences, createdAt, updatedAt }` with a unique `(workspaceId, userId)` index. Audience, tone, and approved default voice are read and written through authenticated `/api/preferences` routes. Existing browser preferences and projects are migrated only after their corresponding server write succeeds.
+- `api_rate_limits` stores hashed per-member/action/window counters with an `expiresAt` TTL index. Full and scene generation entry points share a limit of five requests per member per ten minutes; if MongoDB cannot check the limit, generation fails closed with 503.
+- Gemini input/output token counts and ElevenLabs characters are saved to generation jobs. Optional per-unit USD rates produce an estimate; all three provider rates are required before cost is shown.
+- `usage_events` stores only workspace-scoped status, provider unit counts, and cost fields after a Reel is deleted. It contains no prompt, script, member ID, or media URL, so usage totals survive content deletion without retaining deleted content.
+- Reel deletion marks the record `deleting`, removes private media and temporary generation artifacts, then removes revisions, jobs, and the Reel. A failed cleanup stays visible and can be retried. Active generation must be cancelled or finish first. Deletion is user initiated; no automatic expiry is configured until a retention period is chosen.

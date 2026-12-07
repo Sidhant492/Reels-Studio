@@ -5,9 +5,12 @@ import { enqueueGenerationJob } from '@/lib/generation-workflow';
 import { createGenerationRecords, getWorkspaceReel } from '@/lib/reel-repository';
 import { getWorkspaceAccess, hasTrustedRequestOrigin, workspaceAccessError } from '@/lib/workspace';
 import { verifyGenerationStorageWritable } from '@/lib/r2-storage';
+import { createRequestId, logApiFailure } from '@/lib/observability';
+import { checkWorkspaceRateLimit, workspaceRateLimitResponse } from '@/lib/rate-limit';
 
 export const runtime = 'nodejs';
 export async function POST(request: Request) {
+  const requestId = createRequestId();
   if (!hasTrustedRequestOrigin(request)) {
     return NextResponse.json({ error: 'UNTRUSTED_ORIGIN', message: 'Request origin was not accepted.' }, { status: 403 });
   }
@@ -17,6 +20,8 @@ export async function POST(request: Request) {
   if (access.context.role === 'reviewer') {
     return NextResponse.json({ error: 'ROLE_NOT_ALLOWED', message: 'Reviewers cannot generate Reels.' }, { status: 403 });
   }
+  const rateLimit = await checkWorkspaceRateLimit({ workspaceId: access.context.workspace.id, userId: access.context.user.id, action: 'generation', limit: 5, windowMs: 10 * 60 * 1000 }, requestId);
+  if (rateLimit.status !== 'allowed') return workspaceRateLimitResponse(rateLimit, requestId);
 
   let topic = '';
   let audience = '';
@@ -68,8 +73,9 @@ export async function POST(request: Request) {
       providerVoiceId,
       modelId: process.env.ELEVENLABS_MODEL_ID || 'eleven_multilingual_v2',
     });
-  } catch {
-    return NextResponse.json({ error: 'Could not create the generation job in MongoDB.' }, { status: 503 });
+  } catch (error) {
+    logApiFailure(requestId, '/api/generate', error);
+    return NextResponse.json({ error: 'Could not create the generation job in MongoDB.', requestId }, { status: 503 });
   }
 
   if (!records.created) {

@@ -66,7 +66,10 @@ function buildPrompt(
   return lines.join('\n');
 }
 
-async function requestPlan(apiKey: string, model: string, prompt: string): Promise<Partial<ReelPlan>> {
+async function requestPlan(apiKey: string, model: string, prompt: string): Promise<{
+  plan: Partial<ReelPlan>;
+  usage: { promptTokenCount: number | null; candidatesTokenCount: number | null };
+}> {
   const url = 'https://generativelanguage.googleapis.com/v1beta/models/'
     + encodeURIComponent(model)
     + ':generateContent?key='
@@ -114,10 +117,17 @@ async function requestPlan(apiKey: string, model: string, prompt: string): Promi
 
   const payload = await response.json() as {
     candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+    usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number };
   };
   const responseText = payload.candidates?.[0]?.content?.parts?.map((part) => part.text || '').join('');
   if (!responseText) throw new Error('Gemini returned an empty script. Try the prompt again.');
-  return parseJson(responseText) as Partial<ReelPlan>;
+  return {
+    plan: parseJson(responseText) as Partial<ReelPlan>,
+    usage: {
+      promptTokenCount: Number.isFinite(payload.usageMetadata?.promptTokenCount) ? Number(payload.usageMetadata?.promptTokenCount) : null,
+      candidatesTokenCount: Number.isFinite(payload.usageMetadata?.candidatesTokenCount) ? Number(payload.usageMetadata?.candidatesTokenCount) : null,
+    },
+  };
 }
 
 export async function createReelPlan(
@@ -139,10 +149,20 @@ export async function createReelPlan(
   const minWords = Math.ceil((wordsPerMinute * MIN_ESTIMATED_SECONDS) / 60);
   const maxWords = Math.floor((wordsPerMinute * MAX_ESTIMATED_SECONDS) / 60);
   let correction = '';
+  let geminiInputTokens = 0;
+  let geminiOutputTokens = 0;
+  let hasCompleteUsage = true;
 
   for (let attempt = 1; attempt <= MAX_PLAN_ATTEMPTS; attempt += 1) {
     const prompt = buildPrompt(topic, audience, tone, minWords, maxWords, wordsPerMinute, correction, revisionInstructions);
-    const value = await requestPlan(apiKey, model, prompt);
+    const response = await requestPlan(apiKey, model, prompt);
+    const value = response.plan;
+    if (response.usage.promptTokenCount === null || response.usage.candidatesTokenCount === null) {
+      hasCompleteUsage = false;
+    } else {
+      geminiInputTokens += response.usage.promptTokenCount;
+      geminiOutputTokens += response.usage.candidatesTokenCount;
+    }
 
     if (typeof value.title !== 'string' || typeof value.script !== 'string'
       || !Array.isArray(value.scenes) || value.scenes.length < 3 || !value.scenes.every(isScene)) {
@@ -165,6 +185,13 @@ export async function createReelPlan(
           attempts: attempt,
           checkedAt: new Date(),
         },
+        ...(hasCompleteUsage ? {
+          usage: {
+            geminiInputTokens,
+            geminiOutputTokens,
+            geminiTokens: geminiInputTokens + geminiOutputTokens,
+          },
+        } : {}),
       };
     }
 
