@@ -1027,23 +1027,13 @@ export async function importLegacyReels(input: {
   await ensureReelIndexes();
   const db = await getMongoDb();
   const workspaceId = toObjectId(input.workspaceId);
+  const reels = db.collection('reels');
+  const revisions = db.collection('reel_revisions');
   let imported = 0;
   let alreadyPresent = 0;
 
   for (const project of input.projects) {
-    const existing = await db.collection('reels').findOne({ workspaceId, legacyId: project.id });
-    if (existing) {
-      alreadyPresent += 1;
-      continue;
-    }
-
-    const reelId = new ObjectId();
-    const revisionId = new ObjectId();
-    const now = new Date();
-    const createdAtValue = new Date(project.createdAt);
-    const createdAt = Number.isNaN(createdAtValue.getTime()) ? now : createdAtValue;
     const mediaFiles: LocalMediaInput[] = [];
-
     for (const kind of ['audio', 'video'] as const) {
       const filePath = getLegacyMediaPath(project.id, kind);
       if (!filePath) continue;
@@ -1059,27 +1049,127 @@ export async function importLegacyReels(input: {
       });
     }
 
-    try {
-      await db.collection('reels').insertOne({
-        _id: reelId,
+    let reel = await reels.findOne({ workspaceId, legacyId: project.id });
+    if (reel?.legacyImportStatus === 'complete') {
+      alreadyPresent += 1;
+      continue;
+    }
+
+    const now = new Date();
+    const createdAtValue = new Date(project.createdAt);
+    const createdAt = Number.isNaN(createdAtValue.getTime()) ? now : createdAtValue;
+    const reelId = reel ? new ObjectId(String(reel._id)) : new ObjectId();
+    let revisionId = reel?.currentRevisionId && ObjectId.isValid(String(reel.currentRevisionId))
+      ? new ObjectId(String(reel.currentRevisionId))
+      : new ObjectId();
+
+    if (!reel) {
+      try {
+        await reels.insertOne({
+          _id: reelId,
+          workspaceId,
+          createdBy: input.userId,
+          legacyId: project.id,
+          legacyImportStatus: 'importing',
+          legacyImportExpectedMedia: mediaFiles.map((file) => file.kind),
+          title: project.title,
+          topic: project.topic,
+          audience: project.audience || 'Indian school and early college students',
+          tone: project.tone || 'clear, friendly, and engaging',
+          language: 'en-IN',
+          targetDurationSeconds: { min: 60, max: 90 },
+          aspectRatio: '9:16',
+          status: mediaFiles.some((file) => file.kind === 'video') ? 'needs_review' : 'needs_media',
+          currentRevisionId: revisionId,
+          currentJobId: null,
+          createdAt,
+          updatedAt: now,
+          archivedAt: null,
+        });
+        reel = await reels.findOne({ _id: reelId, workspaceId });
+      } catch (error) {
+        if (isDuplicateKey(error)) {
+          const concurrentImport = await reels.findOne({ workspaceId, legacyId: project.id });
+          if (concurrentImport?.legacyImportStatus === 'complete') {
+            alreadyPresent += 1;
+            continue;
+          }
+        }
+        throw error;
+      }
+    }
+
+    if (!reel) throw new Error('Could not initialize the legacy Reel import.');
+
+    let revision = await revisions.findOne({ _id: revisionId, workspaceId, reelId });
+    if (!revision) {
+      revision = await revisions.find({ workspaceId, reelId, legacyImported: true })
+        .sort({ version: -1 })
+        .limit(1)
+        .next();
+      if (revision) revisionId = new ObjectId(String(revision._id));
+    }
+    if (revision && revision.legacyImported !== true) {
+      await revisions.updateOne(
+        { _id: revisionId, workspaceId, reelId },
+        { $set: { legacyImported: true } },
+      );
+      revision = { ...revision, legacyImported: true };
+    }
+
+    const savedExpectedMedia = Array.isArray(reel.legacyImportExpectedMedia)
+      ? reel.legacyImportExpectedMedia.filter((kind: unknown): kind is 'audio' | 'video' => kind === 'audio' || kind === 'video')
+      : [];
+    const expectedMedia = [...new Set([
+      ...savedExpectedMedia,
+      ...mediaFiles.map((file) => file.kind),
+    ])];
+
+    const hasExpectedMedia = async (targetRevisionId: ObjectId) => {
+      if (!expectedMedia.length) return true;
+      const assets = await db.collection('media_assets').find({
         workspaceId,
-        createdBy: input.userId,
-        legacyId: project.id,
-        title: project.title,
-        topic: project.topic,
-        audience: project.audience || 'Indian school and early college students',
-        tone: project.tone || 'clear, friendly, and engaging',
-        language: 'en-IN',
-        targetDurationSeconds: { min: 60, max: 90 },
-        aspectRatio: '9:16',
-        status: mediaFiles.some((file) => file.kind === 'video') ? 'needs_review' : 'needs_media',
-        currentRevisionId: revisionId,
-        currentJobId: null,
-        createdAt,
-        updatedAt: now,
-        archivedAt: null,
-      });
-      await db.collection('reel_revisions').insertOne({
+        reelId,
+        revisionId: targetRevisionId,
+        mediaId: project.id,
+        kind: { $in: expectedMedia },
+        deletedAt: null,
+      }).toArray();
+      return expectedMedia.every((kind) => assets.some((asset) => asset.kind === kind));
+    };
+
+    if (reel.legacyImportStatus !== 'importing'
+      && revision?.legacyImported === true
+      && await hasExpectedMedia(revisionId)) {
+      await reels.updateOne(
+        { _id: reelId, workspaceId },
+        {
+          $set: {
+            currentRevisionId: revisionId,
+            legacyImportStatus: 'complete',
+            legacyImportExpectedMedia: expectedMedia,
+            legacyImportCompletedAt: reel.legacyImportCompletedAt || now,
+          },
+        },
+      );
+      alreadyPresent += 1;
+      continue;
+    }
+
+    await reels.updateOne(
+      { _id: reelId, workspaceId },
+      {
+        $set: {
+          currentRevisionId: revisionId,
+          legacyImportStatus: 'importing',
+          legacyImportExpectedMedia: expectedMedia,
+          updatedAt: now,
+        },
+      },
+    );
+
+    if (!revision) {
+      const revisionDocument = {
         _id: revisionId,
         workspaceId,
         reelId,
@@ -1094,7 +1184,7 @@ export async function importLegacyReels(input: {
         voiceProfileSnapshot: { provider: 'elevenlabs', providerVoiceId: null, modelId: null },
         title: project.title,
         script: project.script,
-        scenes: project.scenes.map((scene, index) => ({ ...scene, sceneId: `scene-${index + 1}` })),
+        scenes: project.scenes.map((scene, index) => ({ ...scene, sceneId: 'scene-' + (index + 1) })),
         sourceReferences: [],
         preflight: null,
         actualDurationSeconds: project.durationSeconds,
@@ -1102,30 +1192,45 @@ export async function importLegacyReels(input: {
         createdBy: input.userId,
         createdAt,
         legacyImported: true,
-      });
-      await createMediaAssetRecords({
-        workspaceId: input.workspaceId,
-        reelId: reelId.toHexString(),
-        revisionId: revisionId.toHexString(),
-        jobId: null,
-        files: mediaFiles,
-      });
-      imported += 1;
-    } catch (error) {
-      await db.collection('media_assets').deleteMany({ workspaceId, reelId });
-      await db.collection('reel_revisions').deleteOne({ _id: revisionId, workspaceId });
-      await db.collection('reels').deleteOne({ _id: reelId, workspaceId });
-      if (isDuplicateKey(error)) {
-        alreadyPresent += 1;
-        continue;
+      };
+      try {
+        await revisions.insertOne(revisionDocument);
+      } catch (error) {
+        const concurrentRevision = await revisions.findOne({ _id: revisionId, workspaceId, reelId, legacyImported: true });
+        if (!isDuplicateKey(error) || !concurrentRevision) throw error;
       }
-      throw error;
     }
+
+    await createMediaAssetRecords({
+      workspaceId: input.workspaceId,
+      reelId: reelId.toHexString(),
+      revisionId: revisionId.toHexString(),
+      jobId: null,
+      files: mediaFiles,
+    });
+
+    if (!await hasExpectedMedia(revisionId)) {
+      throw new Error('Legacy Reel import is incomplete because one or more media assets were not saved.');
+    }
+
+    await reels.updateOne(
+      { _id: reelId, workspaceId },
+      {
+        $set: {
+          currentRevisionId: revisionId,
+          status: expectedMedia.includes('video') ? 'needs_review' : 'needs_media',
+          legacyImportStatus: 'complete',
+          legacyImportExpectedMedia: expectedMedia,
+          legacyImportCompletedAt: new Date(),
+          updatedAt: new Date(),
+        },
+      },
+    );
+    imported += 1;
   }
 
   return { imported, alreadyPresent };
 }
-
 const DEFAULT_AUDIENCE = 'Indian school and early college students';
 const DEFAULT_TONE = 'clear, friendly, and engaging';
 const DEFAULT_DURATION = { min: 60, max: 90 };
@@ -1681,6 +1786,7 @@ export async function deleteWorkspaceReel(workspaceIdValue: string, reelIdValue:
       { $set: {
         createdAt: job.createdAt,
         status: job.status,
+        mode: job.mode === 'render_only' ? 'render_only' : 'full',
         usage: {
           geminiInputTokens: job.usage?.geminiInputTokens ?? null,
           geminiOutputTokens: job.usage?.geminiOutputTokens ?? null,

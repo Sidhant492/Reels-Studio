@@ -30,8 +30,8 @@ export async function GET(request: Request) {
         failed: { $sum: { $cond: [{ $eq: ['$status', 'failed'] }, 1, 0] } },
         geminiTokens: { $sum: { $ifNull: ['$usage.geminiTokens', 0] } },
         elevenlabsCharacters: { $sum: { $ifNull: ['$usage.elevenlabsCharacters', 0] } },
-        estimatedCost: { $sum: { $ifNull: ['$usage.estimatedCost', 0] } },
-        costTrackedJobs: { $sum: { $cond: [{ $eq: ['$usage.costEstimateComplete', true] }, 1, 0] } },
+        estimatedCost: { $sum: { $cond: [{ $eq: ['$mode', 'render_only'] }, 0, { $ifNull: ['$usage.estimatedCost', 0] }] } },
+        costTrackedJobs: { $sum: { $cond: [{ $or: [{ $eq: ['$mode', 'render_only'] }, { $eq: ['$usage.costEstimateComplete', true] }] }, 1, 0] } },
         currency: { $max: '$usage.currency' },
       } },
     ];

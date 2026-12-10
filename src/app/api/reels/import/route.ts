@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { ensurePrivateMediaStorage, getPrivateMediaPath } from '@/lib/media-storage';
 import { importLegacyReels, type LegacyReelInput } from '@/lib/reel-repository';
+import { createRequestId, logApiFailure } from '@/lib/observability';
 import { getWorkspaceAccess, hasTrustedRequestOrigin, workspaceAccessError } from '@/lib/workspace';
 
 export const runtime = 'nodejs';
@@ -54,26 +55,28 @@ function parseLegacyProject(value: unknown): LegacyReelInput | null {
 }
 
 export async function POST(request: Request) {
+  const requestId = createRequestId();
   if (!hasTrustedRequestOrigin(request)) {
-    return NextResponse.json({ error: 'UNTRUSTED_ORIGIN', message: 'Request origin was not accepted.' }, { status: 403 });
-  }
-  const access = await getWorkspaceAccess(new Headers(request.headers));
-  if (access.status !== 'ok') return workspaceAccessError(access);
-  if (access.context.role === 'reviewer') {
-    return NextResponse.json({ error: 'ROLE_NOT_ALLOWED', message: 'Reviewers cannot import projects.' }, { status: 403 });
+    return NextResponse.json({ error: 'UNTRUSTED_ORIGIN', message: 'Request origin was not accepted.', requestId }, { status: 403 });
   }
 
   try {
+    const access = await getWorkspaceAccess(new Headers(request.headers));
+    if (access.status !== 'ok') return workspaceAccessError(access, requestId);
+    if (access.context.role === 'reviewer') {
+      return NextResponse.json({ error: 'ROLE_NOT_ALLOWED', message: 'Reviewers cannot import projects.', requestId }, { status: 403 });
+    }
+
     await ensurePrivateMediaStorage();
     const body = await request.json() as { projects?: unknown };
     if (!Array.isArray(body.projects) || body.projects.length > 50) {
-      return NextResponse.json({ error: 'INVALID_IMPORT', message: 'Import up to 50 existing Reels at a time.' }, { status: 400 });
+      return NextResponse.json({ error: 'INVALID_IMPORT', message: 'Import up to 50 existing Reels at a time.', requestId }, { status: 400 });
     }
     const projects: LegacyReelInput[] = [];
     for (const item of body.projects) {
       const project = parseLegacyProject(item);
       if (!project || !getPrivateMediaPath(project.id, 'video')) {
-        return NextResponse.json({ error: 'INVALID_IMPORT', message: 'An existing Reel could not be imported because its data was invalid.' }, { status: 400 });
+        return NextResponse.json({ error: 'INVALID_IMPORT', message: 'An existing Reel could not be imported because its data was invalid.', requestId }, { status: 400 });
       }
       projects.push(project);
     }
@@ -83,8 +86,13 @@ export async function POST(request: Request) {
       userId: access.context.user.id,
       projects,
     });
-    return NextResponse.json(result);
-  } catch {
-    return NextResponse.json({ error: 'IMPORT_FAILED', message: 'Could not import existing browser Reels into MongoDB.' }, { status: 503 });
+    return NextResponse.json({ ...result, requestId });
+  } catch (error) {
+    logApiFailure(requestId, '/api/reels/import', error);
+    return NextResponse.json({
+      error: 'IMPORT_FAILED',
+      message: 'Could not import existing browser Reels into MongoDB.',
+      requestId,
+    }, { status: 503 });
   }
 }
