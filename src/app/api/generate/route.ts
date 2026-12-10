@@ -12,15 +12,34 @@ export const runtime = 'nodejs';
 export async function POST(request: Request) {
   const requestId = createRequestId();
   if (!hasTrustedRequestOrigin(request)) {
-    return NextResponse.json({ error: 'UNTRUSTED_ORIGIN', message: 'Request origin was not accepted.' }, { status: 403 });
+    return NextResponse.json({ error: 'UNTRUSTED_ORIGIN', message: 'Request origin was not accepted.', requestId }, { status: 403 });
   }
 
-  const access = await getWorkspaceAccess(new Headers(request.headers));
-  if (access.status !== 'ok') return workspaceAccessError(access);
-  if (access.context.role === 'reviewer') {
-    return NextResponse.json({ error: 'ROLE_NOT_ALLOWED', message: 'Reviewers cannot generate Reels.' }, { status: 403 });
+  let access: Awaited<ReturnType<typeof getWorkspaceAccess>>;
+  try {
+    access = await getWorkspaceAccess(new Headers(request.headers));
+  } catch (error) {
+    logApiFailure(requestId, '/api/generate workspace access', error);
+    return NextResponse.json({ error: 'WORKSPACE_UNAVAILABLE', message: 'Could not load the current workspace.', requestId }, { status: 503 });
   }
-  const rateLimit = await checkWorkspaceRateLimit({ workspaceId: access.context.workspace.id, userId: access.context.user.id, action: 'generation', limit: 5, windowMs: 10 * 60 * 1000 }, requestId);
+  if (access.status !== 'ok') return workspaceAccessError(access, requestId);
+  if (access.context.role === 'reviewer') {
+    return NextResponse.json({ error: 'ROLE_NOT_ALLOWED', message: 'Reviewers cannot generate Reels.', requestId }, { status: 403 });
+  }
+
+  let rateLimit;
+  try {
+    rateLimit = await checkWorkspaceRateLimit({
+      workspaceId: access.context.workspace.id,
+      userId: access.context.user.id,
+      action: 'generation',
+      limit: 5,
+      windowMs: 10 * 60 * 1000,
+    }, requestId);
+  } catch (error) {
+    logApiFailure(requestId, '/api/generate rate limit', error);
+    return NextResponse.json({ error: 'RATE_LIMIT_UNAVAILABLE', message: 'Could not validate generation limits.', requestId }, { status: 503 });
+  }
   if (rateLimit.status !== 'allowed') return workspaceRateLimitResponse(rateLimit, requestId);
 
   let topic = '';
@@ -34,29 +53,34 @@ export async function POST(request: Request) {
     tone = typeof body.tone === 'string' ? body.tone.trim() : 'clear, friendly, and engaging';
     voiceSelection = typeof body.voiceId === 'string' ? body.voiceId.trim() : '';
     if (topic.length < 4 || topic.length > 800) {
-      return NextResponse.json({ error: 'Enter a topic between 4 and 800 characters.' }, { status: 400 });
+      return NextResponse.json({ error: 'Enter a topic between 4 and 800 characters.', requestId }, { status: 400 });
     }
     if (!audience || audience.length > 200 || !tone || tone.length > 200) {
-      return NextResponse.json({ error: 'Audience and tone must each be between 1 and 200 characters.' }, { status: 400 });
+      return NextResponse.json({ error: 'Audience and tone must each be between 1 and 200 characters.', requestId }, { status: 400 });
     }
-    if (!voiceSelection) return NextResponse.json({ error: 'Choose an Indian voice before generating.' }, { status: 400 });
+    if (!voiceSelection) return NextResponse.json({ error: 'Choose an Indian voice before generating.', requestId }, { status: 400 });
   } catch {
-    return NextResponse.json({ error: 'Enter a valid JSON request.' }, { status: 400 });
+    return NextResponse.json({ error: 'Enter a valid JSON request.', requestId }, { status: 400 });
   }
 
   let providerVoiceId: string;
   try {
     providerVoiceId = resolveVoiceId(voiceSelection);
   } catch (error) {
-    return NextResponse.json({ error: error instanceof Error ? error.message : 'Choose a configured voice.' }, { status: 422 });
+    return NextResponse.json({
+      error: error instanceof Error ? error.message : 'Choose a configured voice.',
+      requestId,
+    }, { status: 422 });
   }
 
   try {
     await verifyGenerationStorageWritable();
-  } catch {
+  } catch (error) {
+    logApiFailure(requestId, '/api/generate R2 preflight', error);
     return NextResponse.json({
       error: 'MEDIA_STORAGE_NOT_READY',
       message: 'Private media storage is unavailable. Check the R2 bucket and Object Read & Write credentials.',
+      requestId,
     }, { status: 503 });
   }
 
@@ -74,38 +98,57 @@ export async function POST(request: Request) {
       modelId: process.env.ELEVENLABS_MODEL_ID || 'eleven_multilingual_v2',
     });
   } catch (error) {
-    logApiFailure(requestId, '/api/generate', error);
+    logApiFailure(requestId, '/api/generate create job', error);
     return NextResponse.json({ error: 'Could not create the generation job in MongoDB.', requestId }, { status: 503 });
   }
 
   if (!records.created) {
     if (records.status === 'succeeded') {
-      const existing = await getWorkspaceReel(access.context.workspace.id, records.reelId);
-      if (existing) return NextResponse.json(existing);
+      try {
+        const existing = await getWorkspaceReel(access.context.workspace.id, records.reelId);
+        if (existing) return NextResponse.json({ ...existing, requestId });
+      } catch (error) {
+        logApiFailure(requestId, '/api/generate load existing Reel', error);
+        return NextResponse.json({
+          error: 'REEL_UNAVAILABLE',
+          message: 'The saved Reel could not be loaded.',
+          requestId,
+        }, { status: 503 });
+      }
     }
     if (records.status === 'queued' || records.status === 'running') {
       try {
         await enqueueGenerationJob({ workspaceId: access.context.workspace.id, reelId: records.reelId, jobId: records.jobId });
-      } catch {
+      } catch (error) {
+        logApiFailure(requestId, '/api/generate dispatch retry', error);
         return NextResponse.json({
           error: 'JOB_DISPATCH_FAILED',
           message: 'The generation is saved but could not be queued. Retry this same request to dispatch it safely.',
           reelId: records.reelId,
           jobId: records.jobId,
           status: records.status,
+          requestId,
         }, { status: 503 });
       }
     }
     return NextResponse.json(
-      { error: 'GENERATION_ALREADY_EXISTS', message: 'A request with this idempotency key already exists.', reelId: records.reelId, jobId: records.jobId, status: records.status },
+      {
+        error: 'GENERATION_ALREADY_EXISTS',
+        message: 'A request with this idempotency key already exists.',
+        reelId: records.reelId,
+        jobId: records.jobId,
+        status: records.status,
+        requestId,
+      },
       { status: 409 },
     );
   }
 
   try {
     await enqueueGenerationJob({ workspaceId: access.context.workspace.id, reelId: records.reelId, jobId: records.jobId });
-    return NextResponse.json({ reelId: records.reelId, jobId: records.jobId, status: 'queued' }, { status: 202 });
-  } catch {
+    return NextResponse.json({ reelId: records.reelId, jobId: records.jobId, status: 'queued', requestId }, { status: 202 });
+  } catch (error) {
+    logApiFailure(requestId, '/api/generate dispatch', error);
     return NextResponse.json(
       {
         error: 'JOB_DISPATCH_FAILED',
@@ -113,6 +156,7 @@ export async function POST(request: Request) {
         reelId: records.reelId,
         jobId: records.jobId,
         status: 'queued',
+        requestId,
       },
       { status: 503 },
     );

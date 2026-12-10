@@ -8,19 +8,24 @@ export const runtime = 'nodejs';
 type RouteContext = { params: Promise<{ id: string }> };
 
 export async function GET(request: Request, context: RouteContext) {
-  const access = await getWorkspaceAccess(new Headers(request.headers));
-  if (access.status !== 'ok') return workspaceAccessError(access);
-
-  const { id } = await context.params;
+  const requestId = createRequestId();
   try {
+    const access = await getWorkspaceAccess(new Headers(request.headers));
+    if (access.status !== 'ok') return workspaceAccessError(access, requestId);
+
+    const { id } = await context.params;
     const reel = await getWorkspaceReel(access.context.workspace.id, id);
-    if (!reel) return NextResponse.json({ error: 'REEL_NOT_FOUND', message: 'Reel not found.' }, { status: 404 });
-    return NextResponse.json({ reel }, { headers: { 'cache-control': 'private, no-store' } });
-  } catch {
-    return NextResponse.json({ error: 'REEL_UNAVAILABLE', message: 'Could not load this Reel from MongoDB.' }, { status: 503 });
+    if (!reel) return NextResponse.json({ error: 'REEL_NOT_FOUND', message: 'Reel not found.', requestId }, { status: 404 });
+    return NextResponse.json({ reel, requestId }, { headers: { 'cache-control': 'private, no-store' } });
+  } catch (error) {
+    logApiFailure(requestId, '/api/reels/:id GET', error);
+    return NextResponse.json({
+      error: 'REEL_UNAVAILABLE',
+      message: 'Could not load this Reel from MongoDB.',
+      requestId,
+    }, { status: 503 });
   }
 }
-
 export async function DELETE(request: Request, context: RouteContext) {
   const requestId = createRequestId();
   if (!hasTrustedRequestOrigin(request)) {
