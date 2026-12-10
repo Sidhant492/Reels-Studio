@@ -727,58 +727,84 @@ export async function createMediaAssetRecords(input: {
   const revisionId = toObjectId(input.revisionId);
   const generationJobId = input.jobId ? toObjectId(input.jobId) : null;
   const now = new Date();
-  const uploadedKeys: string[] = [];
+  const mediaAssets = db.collection('media_assets');
   const assets: Array<Record<string, any>> = [];
-  try {
-    for (const file of input.files) {
-      const info = await stat(file.filePath);
-      const bytes = await readFile(file.filePath);
-      const storage = await uploadPrivateMedia({
-        filePath: file.filePath,
-        mediaId: file.mediaId,
-        kind: file.kind,
-        contentType: file.contentType,
-        byteSize: info.size,
-      });
-      if (storage.provider === 'r2') uploadedKeys.push(storage.objectKey);
-      assets.push({
-        _id: new ObjectId(),
-        workspaceId,
-        reelId,
-        revisionId,
-        generationJobId,
-        mediaId: file.mediaId,
-        kind: file.kind,
-        storage,
-        contentType: file.contentType,
-        byteSize: info.size,
-        sha256: createHash('sha256').update(bytes).digest('hex'),
-        durationSeconds: file.durationSeconds,
-        width: file.width ?? null,
-        height: file.height ?? null,
-        codec: file.codec ?? null,
-        createdAt: now,
-        deletedAt: null,
-      });
+
+  const matchesOwner = (asset: Record<string, any>) => (
+    String(asset.reelId) === reelId.toHexString()
+    && String(asset.revisionId) === revisionId.toHexString()
+    && String(asset.generationJobId || '') === String(generationJobId || '')
+  );
+
+  const removeUnreferencedUpload = async (storage: { provider: string; objectKey: string }) => {
+    if (storage.provider !== 'r2') return;
+    const reference = await mediaAssets.findOne({ 'storage.objectKey': storage.objectKey }, { projection: { _id: 1 } });
+    if (!reference) await removePrivateMediaObject(storage.objectKey);
+  };
+
+  for (const file of input.files) {
+    const filter = { workspaceId, mediaId: file.mediaId, kind: file.kind };
+    const existing = await mediaAssets.findOne(filter);
+    if (existing) {
+      if (!matchesOwner(existing) || existing.deletedAt != null) {
+        throw new Error('A media asset already exists for a different or inactive Reel revision.');
+      }
+      assets.push(existing);
+      continue;
     }
-  } catch (error) {
-    await Promise.all(uploadedKeys.map((key) => removePrivateMediaObject(key).catch(() => undefined)));
-    throw error;
+
+    const info = await stat(file.filePath);
+    const bytes = await readFile(file.filePath);
+    const storage = await uploadPrivateMedia({
+      filePath: file.filePath,
+      mediaId: file.mediaId,
+      kind: file.kind,
+      contentType: file.contentType,
+      byteSize: info.size,
+    });
+    const asset = {
+      _id: new ObjectId(),
+      workspaceId,
+      reelId,
+      revisionId,
+      generationJobId,
+      mediaId: file.mediaId,
+      kind: file.kind,
+      storage,
+      contentType: file.contentType,
+      byteSize: info.size,
+      sha256: createHash('sha256').update(bytes).digest('hex'),
+      durationSeconds: file.durationSeconds,
+      width: file.width ?? null,
+      height: file.height ?? null,
+      codec: file.codec ?? null,
+      createdAt: now,
+      deletedAt: null,
+    };
+
+    try {
+      await mediaAssets.insertOne(asset);
+      assets.push(asset);
+    } catch (error) {
+      const concurrentAsset = await mediaAssets.findOne(filter);
+      if (concurrentAsset && matchesOwner(concurrentAsset) && concurrentAsset.deletedAt == null) {
+        if (storage.provider === 'r2' && concurrentAsset.storage?.objectKey !== storage.objectKey) {
+          await removeUnreferencedUpload(storage).catch(() => undefined);
+        }
+        assets.push(concurrentAsset);
+        continue;
+      }
+      await removeUnreferencedUpload(storage).catch(() => undefined);
+      throw error;
+    }
   }
 
-  if (assets.length) {
-    await Promise.all(assets.map((asset) => db.collection('media_assets').updateOne(
-      { workspaceId, mediaId: asset.mediaId, kind: asset.kind },
-      { $setOnInsert: asset },
-      { upsert: true },
-    )));
-  }
   if (generationJobId) {
     await db.collection('generation_jobs').updateOne(
       { _id: generationJobId, workspaceId },
       {
         $set: { updatedAt: now },
-        $push: { 'steps.$[step].artifactIds': { $each: assets.map((asset) => asset._id) } },
+        $addToSet: { 'steps.$[step].artifactIds': { $each: assets.map((asset) => asset._id) } },
       } as any,
       { arrayFilters: [{ 'step.name': 'recording_media' }] },
     );
@@ -787,10 +813,9 @@ export async function createMediaAssetRecords(input: {
     id: asset._id.toHexString(),
     mediaId: asset.mediaId,
     kind: asset.kind,
-    url: `/api/media/${asset.mediaId}?kind=${asset.kind}`,
+    url: '/api/media/' + asset.mediaId + '?kind=' + asset.kind,
   }));
 }
-
 export async function deleteMediaAssetRecordsForJob(workspaceIdValue: string, jobIdValue: string) {
   const db = await getMongoDb();
   const filter = {
