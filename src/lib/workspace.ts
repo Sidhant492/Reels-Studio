@@ -1,5 +1,6 @@
 import { getAuth, getAuthSetupState } from './auth';
 import { getMongoDb } from './mongodb';
+import { logApiFailure } from './observability';
 
 export type WorkspaceRole = 'owner' | 'editor' | 'reviewer';
 export type WorkspaceContext = {
@@ -15,13 +16,13 @@ export type WorkspaceAccessResult =
   | { status: 'membership-required' }
   | { status: 'unavailable' };
 
-export async function getWorkspaceAccess(headers: Headers): Promise<WorkspaceAccessResult> {
-  const setup = getAuthSetupState();
-  if (!setup.configured) {
-    return { status: 'setup-required', missing: setup.missing, issues: setup.issues };
-  }
-
+export async function getWorkspaceAccess(headers: Headers, requestId?: string, route = 'workspace access'): Promise<WorkspaceAccessResult> {
   try {
+    const setup = getAuthSetupState();
+    if (!setup.configured) {
+      return { status: 'setup-required', missing: setup.missing, issues: setup.issues };
+    }
+
     const auth = await getAuth();
     const session = await auth.api.getSession({ headers });
     if (!session) return { status: 'unauthenticated' };
@@ -46,7 +47,8 @@ export async function getWorkspaceAccess(headers: Headers): Promise<WorkspaceAcc
         role: member.role as WorkspaceRole,
       },
     };
-  } catch {
+  } catch (error) {
+    if (requestId) logApiFailure(requestId, route, error);
     return { status: 'unavailable' };
   }
 }

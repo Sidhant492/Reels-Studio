@@ -17,7 +17,7 @@ export async function POST(request: Request) {
 
   let access: Awaited<ReturnType<typeof getWorkspaceAccess>>;
   try {
-    access = await getWorkspaceAccess(new Headers(request.headers));
+    access = await getWorkspaceAccess(new Headers(request.headers), requestId, '/api/generate');
   } catch (error) {
     logApiFailure(requestId, '/api/generate workspace access', error);
     return NextResponse.json({ error: 'WORKSPACE_UNAVAILABLE', message: 'Could not load the current workspace.', requestId }, { status: 503 });

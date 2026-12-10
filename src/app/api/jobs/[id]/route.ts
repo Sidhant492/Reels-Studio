@@ -10,7 +10,7 @@ type RouteContext = { params: Promise<{ id: string }> };
 export async function GET(request: Request, context: RouteContext) {
   const requestId = createRequestId();
   try {
-    const access = await getWorkspaceAccess(new Headers(request.headers));
+    const access = await getWorkspaceAccess(new Headers(request.headers), requestId, '/api/jobs/:id GET');
     if (access.status !== 'ok') return workspaceAccessError(access, requestId);
 
     const { id } = await context.params;

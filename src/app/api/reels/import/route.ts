@@ -61,7 +61,7 @@ export async function POST(request: Request) {
   }
 
   try {
-    const access = await getWorkspaceAccess(new Headers(request.headers));
+    const access = await getWorkspaceAccess(new Headers(request.headers), requestId, '/api/reels/import');
     if (access.status !== 'ok') return workspaceAccessError(access, requestId);
     if (access.context.role === 'reviewer') {
       return NextResponse.json({ error: 'ROLE_NOT_ALLOWED', message: 'Reviewers cannot import projects.', requestId }, { status: 403 });

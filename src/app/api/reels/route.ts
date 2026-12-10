@@ -8,7 +8,7 @@ export const runtime = 'nodejs';
 export async function GET(request: Request) {
   const requestId = createRequestId();
   try {
-    const access = await getWorkspaceAccess(new Headers(request.headers));
+    const access = await getWorkspaceAccess(new Headers(request.headers), requestId, '/api/reels GET');
     if (access.status !== 'ok') return workspaceAccessError(access, requestId);
 
     const url = new URL(request.url);

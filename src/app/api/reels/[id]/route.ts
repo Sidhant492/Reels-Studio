@@ -10,7 +10,7 @@ type RouteContext = { params: Promise<{ id: string }> };
 export async function GET(request: Request, context: RouteContext) {
   const requestId = createRequestId();
   try {
-    const access = await getWorkspaceAccess(new Headers(request.headers));
+    const access = await getWorkspaceAccess(new Headers(request.headers), requestId, '/api/reels/:id GET');
     if (access.status !== 'ok') return workspaceAccessError(access, requestId);
 
     const { id } = await context.params;
@@ -31,7 +31,7 @@ export async function DELETE(request: Request, context: RouteContext) {
   if (!hasTrustedRequestOrigin(request)) {
     return NextResponse.json({ error: 'UNTRUSTED_ORIGIN', message: 'Request origin was not accepted.', requestId }, { status: 403 });
   }
-  const access = await getWorkspaceAccess(new Headers(request.headers));
+  const access = await getWorkspaceAccess(new Headers(request.headers), requestId, '/api/reels/:id DELETE');
   if (access.status !== 'ok') return workspaceAccessError(access, requestId);
   if (access.context.role === 'reviewer') {
     return NextResponse.json({ error: 'ROLE_NOT_ALLOWED', message: 'Reviewers cannot delete Reels.', requestId }, { status: 403 });
