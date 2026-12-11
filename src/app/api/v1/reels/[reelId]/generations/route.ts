@@ -20,7 +20,7 @@ export async function POST(request: Request, context: RouteContext) {
   if (!hasTrustedRequestOrigin(request)) {
     return v1Error(requestId, 'UNTRUSTED_ORIGIN', 'Request origin was not accepted.', 403);
   }
-  const access = await getWorkspaceAccess(new Headers(request.headers));
+  const access = await getWorkspaceAccess(new Headers(request.headers), requestId, '/api/v1/reels/:reelId/generations POST');
   if (access.status !== 'ok') return v1WorkspaceAccessError(access, requestId);
   if (access.context.role === 'reviewer') {
     return v1Error(requestId, 'ROLE_NOT_ALLOWED', 'Reviewers cannot generate Reels.', 403);

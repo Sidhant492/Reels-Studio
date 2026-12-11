@@ -26,7 +26,7 @@ async function ensurePreferenceIndexes() {
 
 export async function GET(request: Request) {
   const requestId = createRequestId();
-  const access = await getWorkspaceAccess(new Headers(request.headers));
+  const access = await getWorkspaceAccess(new Headers(request.headers), requestId, '/api/preferences GET');
   if (access.status !== 'ok') return workspaceAccessError(access, requestId);
 
   try {
@@ -48,7 +48,7 @@ export async function PUT(request: Request) {
   if (!hasTrustedRequestOrigin(request)) {
     return NextResponse.json({ error: 'UNTRUSTED_ORIGIN', message: 'Request origin was not accepted.', requestId }, { status: 403 });
   }
-  const access = await getWorkspaceAccess(new Headers(request.headers));
+  const access = await getWorkspaceAccess(new Headers(request.headers), requestId, '/api/preferences PUT');
   if (access.status !== 'ok') return workspaceAccessError(access, requestId);
 
   let body: Record<string, unknown>;

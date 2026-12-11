@@ -22,7 +22,7 @@ async function loadReel(access: Extract<Awaited<ReturnType<typeof getWorkspaceAc
 
 export async function GET(request: Request, context: RouteContext) {
   const requestId = randomUUID();
-  const access = await getWorkspaceAccess(new Headers(request.headers));
+  const access = await getWorkspaceAccess(new Headers(request.headers), requestId, '/api/v1/reels/:reelId GET');
   if (access.status !== 'ok') return v1WorkspaceAccessError(access, requestId);
   const { reelId } = await context.params;
 
@@ -40,7 +40,7 @@ export async function PATCH(request: Request, context: RouteContext) {
   if (!hasTrustedRequestOrigin(request)) {
     return v1Error(requestId, 'UNTRUSTED_ORIGIN', 'Request origin was not accepted.', 403);
   }
-  const access = await getWorkspaceAccess(new Headers(request.headers));
+  const access = await getWorkspaceAccess(new Headers(request.headers), requestId, '/api/v1/reels/:reelId PATCH');
   if (access.status !== 'ok') return v1WorkspaceAccessError(access, requestId);
   if (access.context.role === 'reviewer') {
     return v1Error(requestId, 'ROLE_NOT_ALLOWED', 'Reviewers cannot edit Reel drafts.', 403);

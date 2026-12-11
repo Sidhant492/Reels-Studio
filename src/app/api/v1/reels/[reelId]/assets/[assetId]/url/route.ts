@@ -10,7 +10,7 @@ type RouteContext = { params: Promise<{ reelId: string; assetId: string }> };
 
 export async function GET(request: Request, context: RouteContext) {
   const requestId = randomUUID();
-  const access = await getWorkspaceAccess(new Headers(request.headers));
+  const access = await getWorkspaceAccess(new Headers(request.headers), requestId, '/api/v1/reels/:reelId/assets/:assetId/url GET');
   if (access.status !== 'ok') return v1WorkspaceAccessError(access, requestId);
   const { reelId, assetId } = await context.params;
 

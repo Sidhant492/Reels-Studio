@@ -16,8 +16,8 @@ export async function POST(request: Request, context: RouteContext) {
     return NextResponse.json({ error: 'UNTRUSTED_ORIGIN', message: 'Request origin was not accepted.' }, { status: 403 });
   }
 
-  const access = await getWorkspaceAccess(new Headers(request.headers));
-  if (access.status !== 'ok') return workspaceAccessError(access);
+  const access = await getWorkspaceAccess(new Headers(request.headers), requestId, '/api/reels/:id/regenerate POST');
+  if (access.status !== 'ok') return workspaceAccessError(access, requestId);
   if (access.context.role === 'reviewer') {
     return NextResponse.json({ error: 'ROLE_NOT_ALLOWED', message: 'Reviewers cannot generate Reel revisions.' }, { status: 403 });
   }

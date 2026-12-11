@@ -9,7 +9,7 @@ type RouteContext = { params: Promise<{ jobId: string }> };
 
 export async function GET(request: Request, context: RouteContext) {
   const requestId = randomUUID();
-  const access = await getWorkspaceAccess(new Headers(request.headers));
+  const access = await getWorkspaceAccess(new Headers(request.headers), requestId, '/api/v1/jobs/:jobId GET');
   if (access.status !== 'ok') return v1WorkspaceAccessError(access, requestId);
 
   const { jobId } = await context.params;

@@ -1,6 +1,6 @@
 import { getAuth, getAuthSetupState } from './auth';
 import { getMongoDb } from './mongodb';
-import { logApiFailure } from './observability';
+import { createRequestId, logApiFailure } from './observability';
 
 export type WorkspaceRole = 'owner' | 'editor' | 'reviewer';
 export type WorkspaceContext = {
@@ -14,7 +14,7 @@ export type WorkspaceAccessResult =
   | { status: 'setup-required'; missing: string[]; issues: string[] }
   | { status: 'unauthenticated' }
   | { status: 'membership-required' }
-  | { status: 'unavailable' };
+  | { status: 'unavailable'; requestId: string };
 
 export async function getWorkspaceAccess(headers: Headers, requestId?: string, route = 'workspace access'): Promise<WorkspaceAccessResult> {
   try {
@@ -48,13 +48,15 @@ export async function getWorkspaceAccess(headers: Headers, requestId?: string, r
       },
     };
   } catch (error) {
-    if (requestId) logApiFailure(requestId, route, error);
-    return { status: 'unavailable' };
+    const failureRequestId = requestId || createRequestId();
+    logApiFailure(failureRequestId, route, error);
+    return { status: 'unavailable', requestId: failureRequestId };
   }
 }
 
 export function workspaceAccessError(result: Exclude<WorkspaceAccessResult, { status: 'ok' }>, requestId?: string) {
-  const metadata = requestId ? { requestId } : {};
+  const failureRequestId = requestId || (result.status === 'unavailable' ? result.requestId : undefined);
+  const metadata = failureRequestId ? { requestId: failureRequestId } : {};
   if (result.status === 'setup-required') {
     return Response.json(
       { error: 'AUTH_SETUP_REQUIRED', message: 'Authentication setup is incomplete.', missing: result.missing, issues: result.issues, ...metadata },

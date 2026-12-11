@@ -7,7 +7,7 @@ export const runtime = 'nodejs';
 
 export async function GET(request: Request) {
   const requestId = randomUUID();
-  const access = await getWorkspaceAccess(new Headers(request.headers));
+  const access = await getWorkspaceAccess(new Headers(request.headers), requestId, '/api/v1/voices GET');
   if (access.status !== 'ok') return v1WorkspaceAccessError(access, requestId);
 
   try {

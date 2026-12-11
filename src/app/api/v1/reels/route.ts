@@ -9,7 +9,7 @@ const REEL_STATUSES = new Set(['draft', 'generating', 'needs_review', 'ready', '
 
 export async function GET(request: Request) {
   const requestId = randomUUID();
-  const access = await getWorkspaceAccess(new Headers(request.headers));
+  const access = await getWorkspaceAccess(new Headers(request.headers), requestId, '/api/v1/reels GET');
   if (access.status !== 'ok') return v1WorkspaceAccessError(access, requestId);
 
   const url = new URL(request.url);
@@ -44,7 +44,7 @@ export async function POST(request: Request) {
   if (!hasTrustedRequestOrigin(request)) {
     return v1Error(requestId, 'UNTRUSTED_ORIGIN', 'Request origin was not accepted.', 403);
   }
-  const access = await getWorkspaceAccess(new Headers(request.headers));
+  const access = await getWorkspaceAccess(new Headers(request.headers), requestId, '/api/v1/reels POST');
   if (access.status !== 'ok') return v1WorkspaceAccessError(access, requestId);
   if (access.context.role === 'reviewer') {
     return v1Error(requestId, 'ROLE_NOT_ALLOWED', 'Reviewers cannot create Reel drafts.', 403);
