@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
-import { refineReelPrompt } from '@/lib/gemini';
+import { GeminiPromptRefinementError, refineReelPrompt } from '@/lib/gemini';
+import { recordPromptRefinementUsage } from '@/lib/reel-repository';
 import { createRequestId, logApiFailure } from '@/lib/observability';
 import { checkWorkspaceRateLimit, workspaceRateLimitResponse } from '@/lib/rate-limit';
 import { getWorkspaceAccess, hasTrustedRequestOrigin, workspaceAccessError } from '@/lib/workspace';
@@ -55,14 +56,36 @@ export async function POST(request: Request) {
   }
 
   try {
-    const result = await refineReelPrompt({
-      topic,
-      audience,
-      tone,
-      ...(currentPrompt ? { currentPrompt } : {}),
-      ...(instruction ? { instruction } : {}),
+    let result;
+    try {
+      result = await refineReelPrompt({
+        topic,
+        audience,
+        tone,
+        ...(currentPrompt ? { currentPrompt } : {}),
+        ...(instruction ? { instruction } : {}),
+      });
+    } catch (error) {
+      if (error instanceof GeminiPromptRefinementError) {
+        await recordPromptRefinementUsage({
+          workspaceId: access.context.workspace.id,
+          requestId,
+          model: process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite',
+          status: 'failed',
+          ...error.usage,
+        });
+      }
+      throw error;
+    }
+
+    await recordPromptRefinementUsage({
+      workspaceId: access.context.workspace.id,
+      requestId,
+      model: process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite',
+      status: 'succeeded',
+      ...result.usage,
     });
-    return NextResponse.json({ ...result, requestId }, { headers: { 'cache-control': 'private, no-store' } });
+    return NextResponse.json({ message: result.message, prompt: result.prompt, requestId }, { headers: { 'cache-control': 'private, no-store' } });
   } catch (error) {
     logApiFailure(requestId, '/api/prompts/refine POST', error);
     return NextResponse.json({

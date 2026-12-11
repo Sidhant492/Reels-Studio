@@ -22,7 +22,7 @@ export async function GET(request: Request) {
     const startDate = new Date(Date.now() - periodDays * 24 * 60 * 60 * 1000);
     const db = await getMongoDb();
     const pipeline = [
-      { $match: { workspaceId: new ObjectId(access.context.workspace.id), createdAt: { $gte: startDate }, usageSnapshotted: { $ne: true } } },
+      { $match: { workspaceId: new ObjectId(access.context.workspace.id), createdAt: { $gte: startDate }, usageSnapshotted: { $ne: true }, sourceType: { $ne: 'prompt_refinement' } } },
       { $group: {
         _id: null,
         generations: { $sum: 1 },
@@ -35,39 +35,58 @@ export async function GET(request: Request) {
         currency: { $max: '$usage.currency' },
       } },
     ];
-    const [activeRows, deletedRows] = await Promise.all([
+    const promptPipeline = [
+      { $match: { workspaceId: new ObjectId(access.context.workspace.id), createdAt: { $gte: startDate }, sourceType: 'prompt_refinement' } },
+      { $group: {
+        _id: null,
+        promptRequests: { $sum: 1 },
+        geminiTokens: { $sum: { $ifNull: ['$usage.geminiTokens', 0] } },
+        estimatedCost: { $sum: { $ifNull: ['$usage.estimatedCost', 0] } },
+        costTrackedPromptRequests: { $sum: { $cond: [{ $eq: ['$usage.costEstimateComplete', true] }, 1, 0] } },
+        currency: { $max: '$usage.currency' },
+      } },
+    ];
+    const [activeRows, deletedRows, promptRows] = await Promise.all([
       db.collection('generation_jobs').aggregate(pipeline).toArray(),
       db.collection('usage_events').aggregate(pipeline).toArray(),
+      db.collection('usage_events').aggregate(promptPipeline).toArray(),
     ]);
     const active = activeRows[0] || {};
     const deleted = deletedRows[0] || {};
+    const prompts = promptRows[0] || {};
     const summary = {
       generations: (active.generations || 0) + (deleted.generations || 0),
+      promptRequests: prompts.promptRequests || 0,
       succeeded: (active.succeeded || 0) + (deleted.succeeded || 0),
       failed: (active.failed || 0) + (deleted.failed || 0),
-      geminiTokens: (active.geminiTokens || 0) + (deleted.geminiTokens || 0),
+      geminiTokens: (active.geminiTokens || 0) + (deleted.geminiTokens || 0) + (prompts.geminiTokens || 0),
       elevenlabsCharacters: (active.elevenlabsCharacters || 0) + (deleted.elevenlabsCharacters || 0),
-      estimatedCost: (active.estimatedCost || 0) + (deleted.estimatedCost || 0),
+      estimatedCost: (active.estimatedCost || 0) + (deleted.estimatedCost || 0) + (prompts.estimatedCost || 0),
       costTrackedJobs: (active.costTrackedJobs || 0) + (deleted.costTrackedJobs || 0),
-      currency: active.currency || deleted.currency || null,
+      costTrackedPromptRequests: prompts.costTrackedPromptRequests || 0,
+      currency: active.currency || deleted.currency || prompts.currency || null,
     };
-    const costEstimateStatus = summary.generations === 0
+    const totalProviderCalls = summary.generations + summary.promptRequests;
+    const trackedProviderCalls = summary.costTrackedJobs + summary.costTrackedPromptRequests;
+    const costEstimateStatus = totalProviderCalls === 0
       ? 'empty'
-      : summary.costTrackedJobs === summary.generations
+      : trackedProviderCalls === totalProviderCalls
         ? 'complete'
-        : summary.costTrackedJobs > 0
+        : trackedProviderCalls > 0
           ? 'partial'
           : 'unavailable';
 
     return NextResponse.json({
       periodDays,
       generations: summary.generations,
+      promptRequests: summary.promptRequests,
       succeeded: summary.succeeded,
       failed: summary.failed,
       geminiTokens: summary.geminiTokens,
       elevenlabsCharacters: summary.elevenlabsCharacters,
       estimatedCost: costEstimateStatus === 'complete' ? summary.estimatedCost : null,
       costTrackedJobs: summary.costTrackedJobs,
+      costTrackedPromptRequests: summary.costTrackedPromptRequests,
       costEstimateStatus,
       currency: summary.currency,
       requestId,

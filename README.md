@@ -34,7 +34,7 @@ Local development explicitly uses Inngest Dev Server mode. The app returns `202 
 
 - Reels and preferences load from authenticated workspace APIs. Preferences are stored per member in MongoDB; older browser preferences and Reels are migrated once and cleared only after the server save succeeds. Session storage is used only to resume an uncertain in-progress request.
 - Full and scene generation routes share a MongoDB-backed limit of five requests per member per ten minutes. The usage panel reports Gemini tokens, ElevenLabs characters, and configured cost estimates for the last 30 days.
-- To show estimated USD costs, configure `GEMINI_INPUT_USD_PER_MILLION_TOKENS`, `GEMINI_OUTPUT_USD_PER_MILLION_TOKENS`, and `ELEVENLABS_USD_PER_1000_CHARACTERS` using the rates for your provider accounts. Estimates remain hidden if any job in the period lacks complete usage data.
+- To show estimated USD costs, configure `GEMINI_INPUT_USD_PER_MILLION_TOKENS`, `GEMINI_OUTPUT_USD_PER_MILLION_TOKENS`, and `ELEVENLABS_USD_PER_1000_CHARACTERS` using the rates for your provider accounts. Estimates include prompt refinement calls and remain hidden if any generation or prompt call in the period lacks complete usage data.
 - Owner and editor members can delete completed Reels from the review page. Deletion removes scripts, revisions, jobs, and private media; active generation must be cancelled first. A usage-only record remains for workspace accounting. Automatic expiry is not configured until the team chooses a retention period.
 
 ## Useful commands

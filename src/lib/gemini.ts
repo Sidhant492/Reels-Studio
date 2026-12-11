@@ -130,10 +130,44 @@ async function requestPlan(apiKey: string, model: string, prompt: string): Promi
   };
 }
 
+export type GeminiTokenUsage = {
+  geminiInputTokens: number | null;
+  geminiOutputTokens: number | null;
+  geminiTokens: number | null;
+};
+
 export type ReelPromptRefinement = {
   message: string;
   prompt: string;
+  usage: GeminiTokenUsage;
 };
+
+export class GeminiPromptRefinementError extends Error {
+  constructor(message: string, readonly usage: GeminiTokenUsage) {
+    super(message);
+    this.name = 'GeminiPromptRefinementError';
+  }
+}
+
+function emptyGeminiTokenUsage(): GeminiTokenUsage {
+  return { geminiInputTokens: null, geminiOutputTokens: null, geminiTokens: null };
+}
+
+function readGeminiTokenUsage(value: unknown): GeminiTokenUsage {
+  if (!value || typeof value !== 'object') return emptyGeminiTokenUsage();
+  const metadata = value as Record<string, unknown>;
+  const readCount = (candidate: unknown) => typeof candidate === 'number' && Number.isFinite(candidate) && candidate >= 0
+    ? Math.floor(candidate)
+    : null;
+  const inputTokens = readCount(metadata.promptTokenCount);
+  const outputTokens = readCount(metadata.candidatesTokenCount);
+  const totalTokens = readCount(metadata.totalTokenCount);
+  return {
+    geminiInputTokens: inputTokens,
+    geminiOutputTokens: outputTokens,
+    geminiTokens: totalTokens ?? (inputTokens !== null && outputTokens !== null ? inputTokens + outputTokens : null),
+  };
+}
 
 export async function refineReelPrompt(input: {
   topic: string;
@@ -170,45 +204,74 @@ export async function refineReelPrompt(input: {
     + encodeURIComponent(model)
     + ':generateContent?key='
     + encodeURIComponent(apiKey);
-  const response = await fetch(url, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
-      contents: [{ role: 'user', parts: [{ text: prompt }] }],
-      generationConfig: {
-        responseMimeType: 'application/json',
-        responseJsonSchema: {
-          type: 'object',
-          properties: {
-            message: { type: 'string' },
-            prompt: { type: 'string' },
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        contents: [{ role: 'user', parts: [{ text: prompt }] }],
+        generationConfig: {
+          responseMimeType: 'application/json',
+          responseJsonSchema: {
+            type: 'object',
+            properties: {
+              message: { type: 'string' },
+              prompt: { type: 'string' },
+            },
+            required: ['message', 'prompt'],
           },
-          required: ['message', 'prompt'],
+          maxOutputTokens: 512,
+          temperature: 0.55,
         },
-        maxOutputTokens: 512,
-        temperature: 0.55,
-      },
-    }),
-    signal: AbortSignal.timeout(45_000),
-  });
-
-  if (!response.ok) {
-    const detail = await response.text();
-    throw new Error('Gemini prompt refinement failed (' + response.status + '): ' + detail.slice(0, 500));
+      }),
+      signal: AbortSignal.timeout(45_000),
+    });
+  } catch {
+    throw new GeminiPromptRefinementError('Gemini prompt refinement request failed or timed out.', emptyGeminiTokenUsage());
   }
 
-  const payload = await response.json() as {
+  if (!response.ok) {
+    const detail = await response.text().catch(() => '');
+    throw new GeminiPromptRefinementError(
+      'Gemini prompt refinement failed (' + response.status + '): ' + detail.slice(0, 500),
+      emptyGeminiTokenUsage(),
+    );
+  }
+
+  let payload: {
     candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+    usageMetadata?: Record<string, unknown>;
   };
+  try {
+    const decoded: unknown = await response.json();
+    if (!decoded || typeof decoded !== 'object' || Array.isArray(decoded)) {
+      throw new Error('Invalid provider response shape.');
+    }
+    payload = decoded as typeof payload;
+  } catch {
+    throw new GeminiPromptRefinementError('Gemini returned an unreadable prompt refinement response.', emptyGeminiTokenUsage());
+  }
+  const usage = readGeminiTokenUsage(payload.usageMetadata);
   const responseText = payload.candidates?.[0]?.content?.parts?.map((part) => part.text || '').join('');
-  if (!responseText) throw new Error('Gemini returned an empty prompt refinement.');
-  const value = parseJson(responseText) as Partial<ReelPromptRefinement>;
+  if (!responseText) throw new GeminiPromptRefinementError('Gemini returned an empty prompt refinement.', usage);
+
+  let value: Partial<ReelPromptRefinement>;
+  try {
+    const decoded: unknown = parseJson(responseText);
+    if (!decoded || typeof decoded !== 'object' || Array.isArray(decoded)) {
+      throw new Error('Invalid prompt response shape.');
+    }
+    value = decoded as Partial<ReelPromptRefinement>;
+  } catch {
+    throw new GeminiPromptRefinementError('Gemini returned an invalid prompt refinement response.', usage);
+  }
   const message = typeof value.message === 'string' ? value.message.trim() : '';
   const refinedPrompt = typeof value.prompt === 'string' ? value.prompt.trim() : '';
   if (!message || message.length > 400 || refinedPrompt.length < 4 || refinedPrompt.length > 800) {
-    throw new Error('Gemini returned an invalid refined prompt.');
+    throw new GeminiPromptRefinementError('Gemini returned an invalid refined prompt.', usage);
   }
-  return { message, prompt: refinedPrompt };
+  return { message, prompt: refinedPrompt, usage };
 }
 export async function createReelPlan(
   topic: string,

@@ -686,6 +686,56 @@ export async function updateGenerationUsage(input: {
   await jobs.updateOne(filter, { $set: set });
 }
 
+export async function recordPromptRefinementUsage(input: {
+  workspaceId: string;
+  requestId: string;
+  model: string;
+  status: 'succeeded' | 'failed';
+  geminiInputTokens: number | null;
+  geminiOutputTokens: number | null;
+  geminiTokens: number | null;
+}) {
+  const readRate = (name: string) => {
+    const value = process.env[name]?.trim() || '';
+    if (!value) return null;
+    const rate = Number(value);
+    return Number.isFinite(rate) && rate >= 0 ? rate : null;
+  };
+  const inputRate = readRate('GEMINI_INPUT_USD_PER_MILLION_TOKENS');
+  const outputRate = readRate('GEMINI_OUTPUT_USD_PER_MILLION_TOKENS');
+  const inputTokens = input.geminiInputTokens;
+  const outputTokens = input.geminiOutputTokens;
+  const complete = inputRate !== null && outputRate !== null
+    && typeof inputTokens === 'number' && Number.isFinite(inputTokens)
+    && typeof outputTokens === 'number' && Number.isFinite(outputTokens);
+  const estimatedCost = complete
+    ? Math.round((Number(inputTokens) * inputRate / 1_000_000 + Number(outputTokens) * outputRate / 1_000_000) * 1e8) / 1e8
+    : null;
+  const eventId = new ObjectId();
+
+  await (await getMongoDb()).collection('usage_events').insertOne({
+    _id: eventId,
+    workspaceId: toObjectId(input.workspaceId),
+    sourceJobId: eventId,
+    sourceType: 'prompt_refinement',
+    sourceRequestId: input.requestId,
+    provider: 'gemini',
+    model: input.model,
+    createdAt: new Date(),
+    status: input.status,
+    mode: 'prompt_refinement',
+    usage: {
+      geminiInputTokens: inputTokens,
+      geminiOutputTokens: outputTokens,
+      geminiTokens: input.geminiTokens,
+      elevenlabsCharacters: 0,
+      estimatedCost,
+      currency: complete ? 'USD' : null,
+      costEstimateComplete: complete,
+    },
+  });
+}
+
 export type LocalMediaInput = {
   mediaId: string;
   kind: 'audio' | 'video';
