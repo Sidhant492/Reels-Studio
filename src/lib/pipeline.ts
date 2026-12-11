@@ -31,6 +31,7 @@ import type { Alignment, ReelPlan, TimedScene } from './types';
 
 export type ReelGenerationInput = {
   topic: string;
+  generationPrompt?: string;
   audience: string;
   tone: string;
   voiceId: string;
@@ -217,6 +218,7 @@ export async function generateReel(input: ReelGenerationInput, stepRunner?: Dura
         title: saved.title,
         script: saved.script,
         topic: input.topic,
+        generationPrompt: input.generationPrompt,
         audience: input.audience,
         tone: input.tone,
         scenes: saved.scenes,
@@ -232,7 +234,7 @@ export async function generateReel(input: ReelGenerationInput, stepRunner?: Dura
 
     const plan = await runStep('generation-planning', async () => {
       await beginStep('planning');
-      const generatedPlan = await createReelPlan(input.topic, input.audience, input.tone, configuredWordsPerMinute, input.revisionInstructions);
+      const generatedPlan = await createReelPlan(input.generationPrompt || input.topic, input.audience, input.tone, configuredWordsPerMinute, input.revisionInstructions);
       await finishStep('planning');
       return generatedPlan;
     });
@@ -246,6 +248,7 @@ export async function generateReel(input: ReelGenerationInput, stepRunner?: Dura
         createdBy: input.userId,
         plan,
         topic: input.topic,
+        generationPrompt: input.generationPrompt,
         audience: input.audience,
         tone: input.tone,
         voiceSelection: input.voiceSelection,

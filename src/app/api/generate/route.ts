@@ -43,17 +43,22 @@ export async function POST(request: Request) {
   if (rateLimit.status !== 'allowed') return workspaceRateLimitResponse(rateLimit, requestId);
 
   let topic = '';
+  let generationPrompt = '';
   let audience = '';
   let tone = '';
   let voiceSelection = '';
   try {
     const body = await request.json() as Record<string, unknown>;
     topic = typeof body.topic === 'string' ? body.topic.trim() : '';
+    generationPrompt = typeof body.generationPrompt === 'string' ? body.generationPrompt.trim() : topic;
     audience = typeof body.audience === 'string' ? body.audience.trim() : 'Indian school and early college students';
     tone = typeof body.tone === 'string' ? body.tone.trim() : 'clear, friendly, and engaging';
     voiceSelection = typeof body.voiceId === 'string' ? body.voiceId.trim() : '';
     if (topic.length < 4 || topic.length > 800) {
       return NextResponse.json({ error: 'Enter a topic between 4 and 800 characters.', requestId }, { status: 400 });
+    }
+    if (generationPrompt.length < 4 || generationPrompt.length > 800) {
+      return NextResponse.json({ error: 'Finalize a prompt between 4 and 800 characters.', requestId }, { status: 400 });
     }
     if (!audience || audience.length > 200 || !tone || tone.length > 200) {
       return NextResponse.json({ error: 'Audience and tone must each be between 1 and 200 characters.', requestId }, { status: 400 });
@@ -91,6 +96,7 @@ export async function POST(request: Request) {
       userId: access.context.user.id,
       idempotencyKey: request.headers.get('idempotency-key') || randomUUID(),
       topic,
+      generationPrompt,
       audience,
       tone,
       voiceSelection,

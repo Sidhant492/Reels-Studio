@@ -22,6 +22,7 @@ type StartGenerationInput = {
   userId: string;
   idempotencyKey: string;
   topic: string;
+  generationPrompt?: string;
   audience: string;
   tone: string;
   voiceSelection: string;
@@ -133,7 +134,7 @@ export async function createGenerationRecords(input: StartGenerationInput) {
       completedAt: null,
       artifactIds: [],
     })),
-    promptSnapshot: { topic: input.topic, audience: input.audience, tone: input.tone },
+    promptSnapshot: { topic: input.topic, generationPrompt: input.generationPrompt?.trim() || input.topic, audience: input.audience, tone: input.tone },
     voiceProfileSnapshot: {
       profileKey: input.voiceSelection,
       provider: 'elevenlabs',
@@ -517,6 +518,7 @@ export async function createRevisionFromPlan(input: {
   createdBy: string;
   plan: ReelPlan;
   topic: string;
+  generationPrompt?: string;
   audience: string;
   tone: string;
   voiceSelection: string;
@@ -558,6 +560,7 @@ export async function createRevisionFromPlan(input: {
       topic: input.topic,
       audience: input.audience,
       tone: input.tone,
+      ...(input.generationPrompt ? { generationPrompt: input.generationPrompt } : {}),
       ...(input.revisionInstructions ? { revisionInstructions: input.revisionInstructions } : {}),
     },
     promptVersion: 'reel-plan-v1',
@@ -1030,6 +1033,7 @@ export async function getWorkspaceGenerationInput(workspaceIdValue: string, jobI
   }
   return {
     topic: prompt.topic,
+    generationPrompt: typeof prompt.generationPrompt === 'string' ? prompt.generationPrompt : prompt.topic,
     audience: prompt.audience,
     tone: prompt.tone,
     voiceId: voice.providerVoiceId,

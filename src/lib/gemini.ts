@@ -130,6 +130,86 @@ async function requestPlan(apiKey: string, model: string, prompt: string): Promi
   };
 }
 
+export type ReelPromptRefinement = {
+  message: string;
+  prompt: string;
+};
+
+export async function refineReelPrompt(input: {
+  topic: string;
+  audience: string;
+  tone: string;
+  currentPrompt?: string;
+  instruction?: string;
+}): Promise<ReelPromptRefinement> {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) throw new Error('GEMINI_API_KEY is missing. Add it to reel-studio/.env.local.');
+
+  const model = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
+  const prompt = [
+    'You are a thoughtful prompt editor for an educational vertical Reel creator used by Indian educators and students.',
+    'Help the user prepare a concise, specific creative brief for a 60–90 second, 9:16 educational Reel.',
+    'Return a ready-to-use prompt, not a script, storyboard, or explanation of your reasoning.',
+    'The prompt should preserve the user’s idea, audience, and tone. Include a clear opening hook and a useful learning takeaway.',
+    'Use Indian examples or a hook for Indian viewers when the user asks for it. Do not force slang, stereotypes, or references that do not fit.',
+    'If the user asks for a “spicy” or more exciting style, make the hook energetic and memorable while keeping it age-appropriate and factually responsible.',
+    'Do not invent facts, statistics, sources, or citations. Keep factual claims accurate and suitable for students.',
+    'Keep the final prompt under 800 characters so it can be sent to the Reel generator.',
+    '',
+    'Original idea: ' + input.topic,
+    'Audience: ' + input.audience,
+    'Narration tone: ' + input.tone,
+    input.currentPrompt ? 'Current working prompt: ' + input.currentPrompt : 'There is no working prompt yet; create a first draft from the original idea.',
+    input.instruction ? 'Latest user feedback: ' + input.instruction : 'No additional feedback has been provided yet.',
+    '',
+    'Apply the latest feedback while retaining useful requirements already present in the current prompt. If this is the first draft, turn the original idea into a clear, actionable creative brief.',
+    'Return JSON with exactly two string fields: "message" (a brief, conversational note on what you drafted or changed) and "prompt" (the updated ready-to-use prompt).',
+  ].join('\n');
+
+  const url = 'https://generativelanguage.googleapis.com/v1beta/models/'
+    + encodeURIComponent(model)
+    + ':generateContent?key='
+    + encodeURIComponent(apiKey);
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      contents: [{ role: 'user', parts: [{ text: prompt }] }],
+      generationConfig: {
+        responseMimeType: 'application/json',
+        responseJsonSchema: {
+          type: 'object',
+          properties: {
+            message: { type: 'string' },
+            prompt: { type: 'string' },
+          },
+          required: ['message', 'prompt'],
+        },
+        maxOutputTokens: 512,
+        temperature: 0.55,
+      },
+    }),
+    signal: AbortSignal.timeout(45_000),
+  });
+
+  if (!response.ok) {
+    const detail = await response.text();
+    throw new Error('Gemini prompt refinement failed (' + response.status + '): ' + detail.slice(0, 500));
+  }
+
+  const payload = await response.json() as {
+    candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+  };
+  const responseText = payload.candidates?.[0]?.content?.parts?.map((part) => part.text || '').join('');
+  if (!responseText) throw new Error('Gemini returned an empty prompt refinement.');
+  const value = parseJson(responseText) as Partial<ReelPromptRefinement>;
+  const message = typeof value.message === 'string' ? value.message.trim() : '';
+  const refinedPrompt = typeof value.prompt === 'string' ? value.prompt.trim() : '';
+  if (!message || message.length > 400 || refinedPrompt.length < 4 || refinedPrompt.length > 800) {
+    throw new Error('Gemini returned an invalid refined prompt.');
+  }
+  return { message, prompt: refinedPrompt };
+}
 export async function createReelPlan(
   topic: string,
   audience: string,

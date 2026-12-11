@@ -7,8 +7,9 @@ import { loadAccountPreferences } from '@/lib/legacy-preference-migration';
 
 type Voice = { voice_id: string; name: string; labels?: Record<string, string> };
 type Reel = SavedProject;
-type GenerationPayload = { topic: string; voiceId: string; audience: string; tone: string };
+type GenerationPayload = { topic: string; generationPrompt?: string; voiceId: string; audience: string; tone: string };
 type PendingGeneration = { idempotencyKey: string; payload: GenerationPayload; jobId?: string };
+type PromptMessage = { id: string; role: 'assistant' | 'user'; content: string };
 
 function pendingGenerationStorageKey() {
   const userId = document.querySelector<HTMLElement>('.app-shell')?.dataset.userId || 'unknown-user';
@@ -74,6 +75,12 @@ function SolarIllustration() {
 
 export default function Home() {
   const [topic, setTopic] = useState('Explain how solar panels work to a Class 10 student');
+  const [workingPrompt, setWorkingPrompt] = useState('');
+  const [promptMessages, setPromptMessages] = useState<PromptMessage[]>([]);
+  const [promptFeedback, setPromptFeedback] = useState('');
+  const [promptBusy, setPromptBusy] = useState(false);
+  const [promptFinalized, setPromptFinalized] = useState(false);
+  const [promptError, setPromptError] = useState('');
   const [voices, setVoices] = useState<Voice[]>([]);
   const [voiceId, setVoiceId] = useState('');
   const [audience, setAudience] = useState(DEFAULT_PREFERENCES.audience);
@@ -94,6 +101,9 @@ export default function Home() {
       setRetryingSameGeneration(true);
       setPendingJobId(pending.jobId || null);
       setTopic(pending.payload.topic);
+      setWorkingPrompt(pending.payload.generationPrompt || pending.payload.topic);
+      setPromptFinalized(true);
+      setPromptMessages([{ id: 'restored-final-prompt', role: 'assistant', content: 'This approved prompt is saved with your pending generation. Retrying will use the same request.' }]);
       setAudience(pending.payload.audience);
       setTone(pending.payload.tone);
       setVoiceId(pending.payload.voiceId);
@@ -196,6 +206,66 @@ export default function Home() {
     };
   }, [pendingJobId, retryingSameGeneration]);
 
+  function resetPromptReview() {
+    setWorkingPrompt('');
+    setPromptMessages([]);
+    setPromptFeedback('');
+    setPromptFinalized(false);
+    setPromptError('');
+  }
+
+  function handleTopicChange(nextTopic: string) {
+    setTopic(nextTopic);
+    resetPromptReview();
+  }
+
+  async function refinePrompt(instruction = '') {
+    const normalizedTopic = topic.trim();
+    const feedback = instruction.trim();
+    const currentPrompt = workingPrompt.trim();
+    if (normalizedTopic.length < 4) {
+      setPromptError('Enter at least 4 characters for your idea before preparing a prompt.');
+      return;
+    }
+    if ((currentPrompt && feedback.length < 2) || (!currentPrompt && feedback)) {
+      setPromptError('Add a short instruction about what you would like Gemini to change.');
+      return;
+    }
+
+    setPromptBusy(true);
+    setPromptError('');
+    try {
+      const response = await fetch('/api/prompts/refine', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          topic: normalizedTopic,
+          audience,
+          tone,
+          ...(currentPrompt ? { currentPrompt } : {}),
+          ...(feedback ? { instruction: feedback } : {}),
+        }),
+      });
+      const data = await response.json() as { prompt?: unknown; message?: unknown; error?: unknown };
+      if (!response.ok || typeof data.prompt !== 'string' || typeof data.message !== 'string') {
+        throw new Error(typeof data.message === 'string' ? data.message : typeof data.error === 'string' ? data.error : 'Could not update the prompt.');
+      }
+
+      setWorkingPrompt(data.prompt);
+      setPromptFinalized(false);
+      setPromptMessages((current) => [
+        ...current,
+        ...(feedback ? [{ id: crypto.randomUUID(), role: 'user' as const, content: feedback }] : []),
+        { id: crypto.randomUUID(), role: 'assistant', content: data.message as string },
+      ]);
+      setPromptFeedback('');
+    } catch (cause) {
+      setPromptError(cause instanceof Error ? cause.message : 'Gemini could not update the prompt. Try again.');
+    } finally {
+      setPromptBusy(false);
+    }
+  }
+
   function handleVoiceChange(nextVoiceId: string) {
     setVoiceId(nextVoiceId);
   }
@@ -221,6 +291,10 @@ export default function Home() {
 
   async function generate(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (!promptFinalized || workingPrompt.trim().length < 4) {
+      setPromptError('Review and finalize Gemini’s prompt before generating a Reel.');
+      return;
+    }
     setBusy(true);
     setError('');
     setReel(null);
@@ -230,7 +304,7 @@ export default function Home() {
     if (!pending) {
       pending = {
         idempotencyKey: crypto.randomUUID(),
-        payload: { topic: topic.trim(), voiceId, audience, tone },
+        payload: { topic: topic.trim(), generationPrompt: workingPrompt.trim(), voiceId, audience, tone },
       };
       pendingGenerationRef.current = pending;
       writePendingGeneration(pending);
@@ -321,7 +395,7 @@ export default function Home() {
       <section className="page-intro">
         <div className="eyebrow">EDUCATIONAL REELS</div>
         <h1>Make a lesson in minutes.</h1>
-        <p>Turn a topic into a clear, narrated Reel for your class.</p>
+        <p>Shape the prompt together, then create a clear, narrated Reel for your class.</p>
       </section>
 
       <div className="editor-grid">
@@ -332,12 +406,12 @@ export default function Home() {
           </div>
 
           <form className="prompt-form" onSubmit={generate}>
-            <label htmlFor="topic">Topic or prompt</label>
+            <label htmlFor="topic">Starting idea</label>
             <textarea
               id="topic"
               value={topic}
-              onChange={(event) => setTopic(event.target.value)}
-              disabled={busy || retryingSameGeneration}
+              onChange={(event) => handleTopicChange(event.target.value)}
+              disabled={busy || promptBusy || retryingSameGeneration}
               maxLength={800}
               required
               placeholder="For example, how do solar panels work?"
@@ -363,13 +437,120 @@ export default function Home() {
               </div>
             </div>
 
+            <section className="prompt-workshop" aria-labelledby="prompt-workshop-title">
+              <div className="prompt-workshop-heading">
+                <div className="prompt-workshop-mark" aria-hidden="true">✦</div>
+                <div>
+                  <span className="prompt-workshop-kicker">GEMINI PROMPT REVIEW</span>
+                  <h3 id="prompt-workshop-title">Shape the brief before you create</h3>
+                  <p>Ask for a stronger hook, Indian context, or a different energy. No voiceover or video starts here.</p>
+                </div>
+                {promptFinalized && <span className="prompt-approved-pill">Finalized</span>}
+              </div>
+
+              {!workingPrompt ? (
+                <div className="prompt-workshop-empty">
+                  <p>Gemini will turn your idea, audience, and tone into a focused Reel prompt for you to review.</p>
+                  <button
+                    className="secondary-button prompt-workshop-button"
+                    type="button"
+                    onClick={() => void refinePrompt()}
+                    disabled={promptBusy || busy || retryingSameGeneration || topic.trim().length < 4}
+                  >
+                    {promptBusy ? <><span className="small-spinner" aria-hidden="true" /> Drafting with Gemini…</> : 'Draft a prompt with Gemini'}
+                  </button>
+                </div>
+              ) : (
+                <>
+                  <div className="prompt-message-list" role="log" aria-label="Prompt refinement conversation" aria-live="polite">
+                    {promptMessages.map((message) => (
+                      <div className={'prompt-message prompt-message-' + message.role} key={message.id}>
+                        <span className="prompt-message-speaker">{message.role === 'assistant' ? 'Gemini' : 'You'}</span>
+                        <p>{message.content}</p>
+                      </div>
+                    ))}
+                    {promptBusy && <div className="prompt-message prompt-message-assistant prompt-thinking" role="status"><span className="small-spinner" aria-hidden="true" /> Gemini is refining your prompt…</div>}
+                  </div>
+
+                  <div className="prompt-editor-heading">
+                    <label htmlFor="working-prompt">Working prompt</label>
+                    <span>{workingPrompt.length}/800</span>
+                  </div>
+                  <textarea
+                    className="working-prompt-editor"
+                    id="working-prompt"
+                    value={workingPrompt}
+                    onChange={(event) => {
+                      setWorkingPrompt(event.target.value);
+                      setPromptFinalized(false);
+                    }}
+                    disabled={promptBusy || busy || retryingSameGeneration}
+                    maxLength={800}
+                    aria-describedby="working-prompt-help"
+                  />
+                  <p className="prompt-editor-help" id="working-prompt-help">Edit this directly or ask Gemini to revise it. The final text is what the Reel generator receives.</p>
+
+                  {!promptFinalized ? (
+                    <>
+                      <div className="prompt-feedback">
+                        <label htmlFor="prompt-feedback">What would you like to change?</label>
+                        <textarea
+                          className="prompt-feedback-editor"
+                          id="prompt-feedback"
+                          value={promptFeedback}
+                          onChange={(event) => setPromptFeedback(event.target.value)}
+                          disabled={promptBusy || busy || retryingSameGeneration}
+                          maxLength={500}
+                          placeholder="For example: Add a hook that feels familiar to Indian students and make the opening more energetic."
+                        />
+                        <div className="prompt-feedback-footer">
+                          <span>{promptFeedback.length}/500</span>
+                          <button
+                            className="secondary-button prompt-workshop-button"
+                            type="button"
+                            onClick={() => void refinePrompt(promptFeedback)}
+                            disabled={promptBusy || busy || retryingSameGeneration || promptFeedback.trim().length < 2}
+                          >
+                            {promptBusy ? <><span className="small-spinner" aria-hidden="true" /> Updating…</> : 'Ask Gemini to revise'}
+                          </button>
+                        </div>
+                      </div>
+                      <div className="prompt-workshop-actions">
+                        <button className="prompt-reset-button" type="button" onClick={resetPromptReview} disabled={promptBusy || busy || retryingSameGeneration}>Start over</button>
+                        <button
+                          className="prompt-finalize-button"
+                          type="button"
+                          onClick={() => {
+                            if (workingPrompt.trim().length >= 4) {
+                              setPromptFinalized(true);
+                              setPromptError('');
+                            }
+                          }}
+                          disabled={promptBusy || busy || retryingSameGeneration || workingPrompt.trim().length < 4}
+                        >
+                          Finalize this prompt <span aria-hidden="true">✓</span>
+                        </button>
+                      </div>
+                    </>
+                  ) : (
+                    <div className="prompt-finalized-state">
+                      <span>Your prompt is approved. Reel generation will use this exact text.</span>
+                      <button className="prompt-reset-button" type="button" onClick={() => setPromptFinalized(false)} disabled={busy || retryingSameGeneration}>Continue refining</button>
+                    </div>
+                  )}
+                </>
+              )}
+
+              {promptError && <div className="error-box prompt-error" role="alert">{promptError}</div>}
+            </section>
+
             <div className="generation-note">
               <span className="note-icon" aria-hidden="true">i</span>
-              <span>{retryingSameGeneration ? 'Retrying uses the original prompt and request key to avoid duplicate generation.' : 'We check the script length before generating the voiceover.'}</span>
+              <span>{retryingSameGeneration ? 'Retrying uses the saved, finalized prompt and request key to avoid duplicate generation.' : promptFinalized ? 'Your finalized prompt is ready. We check script length before using any voiceover credits.' : 'Review and finalize the prompt first. This step does not generate a voiceover or video.'}</span>
             </div>
 
-            <button className="generate-button" type="submit" disabled={busy || Boolean(pendingJobId) || (!retryingSameGeneration && (!voiceId || topic.trim().length < 4))}>
-              <span>{busy ? 'Queueing your Reel…' : pendingJobId ? 'Generation in progress' : retryingSameGeneration ? 'Retry same generation' : 'Generate Reel'}</span>
+            <button className="generate-button" type="submit" disabled={busy || Boolean(pendingJobId) || (!retryingSameGeneration && (!voiceId || !promptFinalized || workingPrompt.trim().length < 4))}>
+              <span>{busy ? 'Queueing your Reel…' : pendingJobId ? 'Generation in progress' : retryingSameGeneration ? 'Retry same generation' : promptFinalized ? 'Generate Reel' : 'Finalize your prompt to continue'}</span>
               {busy ? <span className="spinner" aria-hidden="true" /> : <span aria-hidden="true">↑</span>}
             </button>
             {retryingSameGeneration && pendingJobId && (
@@ -425,7 +606,7 @@ export default function Home() {
                 <div className="preview-caption">Sunlight becomes electricity.</div>
                 <div className="preview-progress"><span /></div>
               </div>
-              <p className="preview-footnote">{busy ? 'Preparing your script, voiceover and animation…' : 'Your generated Reel will appear here.'}</p>
+              <p className="preview-footnote">{promptBusy ? 'Gemini is preparing your prompt…' : busy ? 'Preparing your script, voiceover and animation…' : 'Your generated Reel will appear here.'}</p>
             </div>
           )}
         </aside>
