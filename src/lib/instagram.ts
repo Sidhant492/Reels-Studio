@@ -22,6 +22,13 @@ type InstagramOAuthState = { workspaceId: string; userId: string; expiresAt: num
 type InstagramConnectionDocument = Record<string, any>;
 type InstagramPublicationDocument = Record<string, any>;
 
+class InstagramAccountMismatchError extends Error {
+  constructor() {
+    super('The Instagram account connected when this Reel was queued has changed. Reconnect that account before retrying the publish.');
+    this.name = 'InstagramAccountMismatchError';
+  }
+}
+
 let indexesPromise: Promise<void> | undefined;
 
 async function ensureInstagramIndexes() {
@@ -241,13 +248,14 @@ export async function disconnectInstagram(workspaceId: string) {
   await (await getMongoDb()).collection('instagram_connections').deleteOne({ workspaceId: new ObjectId(workspaceId) });
 }
 
-async function getUsableAccessToken(workspaceId: string) {
+async function getUsableAccessToken(workspaceId: string, expectedInstagramUserId?: string) {
   await ensureInstagramIndexes();
   const db = await getMongoDb();
   const collection = db.collection('instagram_connections');
   const workspaceObjectId = new ObjectId(workspaceId);
   const connection = await collection.findOne({ workspaceId: workspaceObjectId }) as InstagramConnectionDocument | null;
   if (!connection) throw new Error('Instagram account is not connected to this workspace.');
+  if (expectedInstagramUserId && String(connection.instagramUserId || '') !== expectedInstagramUserId) throw new InstagramAccountMismatchError();
   let accessToken = decryptToken(connection);
   const expiresAt = connection.expiresAt instanceof Date ? connection.expiresAt : new Date(connection.expiresAt);
   if (!Number.isFinite(expiresAt.getTime()) || expiresAt.getTime() <= Date.now()) throw new Error('Instagram access expired. Reconnect the account in Settings.');
@@ -261,10 +269,11 @@ async function getUsableAccessToken(workspaceId: string) {
     const refreshed = normalizeTokenResponse(await requestJson(refreshUrl));
     accessToken = refreshed.accessToken;
     const now = new Date();
-    await collection.updateOne(
-      { _id: connection._id, workspaceId: workspaceObjectId },
+    const refreshResult = await collection.updateOne(
+      { _id: connection._id, workspaceId: workspaceObjectId, instagramUserId: connection.instagramUserId },
       { $set: { ...encryptToken(accessToken), tokenIssuedAt: now, expiresAt: new Date(now.getTime() + refreshed.expiresIn * 1000), updatedAt: now } },
     );
+    if (!refreshResult.matchedCount) throw new InstagramAccountMismatchError();
   }
   return accessToken;
 }
@@ -298,7 +307,9 @@ export async function createInstagramPublication(input: { workspaceId: string; r
   const workspaceId = new ObjectId(input.workspaceId);
   const reelId = new ObjectId(input.reelId);
   const revisionId = new ObjectId(input.revisionId);
-  if (!await db.collection('instagram_connections').findOne({ workspaceId })) return { kind: 'not_connected' as const };
+  const connection = await db.collection('instagram_connections').findOne({ workspaceId }) as InstagramConnectionDocument | null;
+  const connectedInstagramUserId = typeof connection?.instagramUserId === 'string' ? connection.instagramUserId : '';
+  if (!connectedInstagramUserId) return { kind: 'not_connected' as const };
   const reel = await db.collection('reels').findOne({ _id: reelId, workspaceId, currentRevisionId: revisionId, status: 'ready' });
   const revision = reel && await db.collection('reel_revisions').findOne({ _id: revisionId, workspaceId, reelId, 'review.status': 'approved' });
   if (!reel || !revision) return { kind: 'not_approved' as const };
@@ -315,9 +326,18 @@ export async function createInstagramPublication(input: { workspaceId: string; r
   let publication = await collection.findOne({ workspaceId, revisionId }) as InstagramPublicationDocument | null;
   if (publication && publication.status !== 'failed') return { kind: 'ok' as const, publication: summarizePublication(publication) };
   if (publication) {
+    const retryInstagramUserId = typeof publication.instagramUserId === 'string' && publication.instagramUserId
+      ? publication.instagramUserId
+      : publication.publishAttemptedAt || publication.instagramMediaId
+        ? ''
+        : connectedInstagramUserId;
+    const retryFields: Record<string, unknown> = {
+      status: 'queued', caption, requestedBy: input.requestedBy, errorMessage: null, updatedAt: now, containerId: null, publishAttemptedAt: null,
+    };
+    if (retryInstagramUserId) retryFields.instagramUserId = retryInstagramUserId;
     await collection.updateOne(
       { _id: publication._id, status: 'failed' },
-      { $set: { status: 'queued', caption, requestedBy: input.requestedBy, errorMessage: null, updatedAt: now, containerId: null, publishAttemptedAt: null } },
+      { $set: retryFields },
     );
     publication = await collection.findOne({ _id: publication._id }) as InstagramPublicationDocument | null;
   } else {
@@ -326,6 +346,7 @@ export async function createInstagramPublication(input: { workspaceId: string; r
         workspaceId,
         reelId,
         revisionId,
+        instagramUserId: connectedInstagramUserId,
         requestedBy: input.requestedBy,
         videoObjectKey: video.storage.objectKey,
         caption,
@@ -356,11 +377,13 @@ async function getInstagramPublicationContext(workspaceId: string, reelId: strin
   const revisionObjectId = new ObjectId(revisionId);
   const publication = await db.collection('instagram_publications').findOne({ workspaceId: workspaceObjectId, reelId: reelObjectId, revisionId: revisionObjectId });
   if (!publication || !['queued', 'processing', 'publishing'].includes(String(publication.status))) return null;
+  const targetInstagramUserId = typeof publication.instagramUserId === 'string' ? publication.instagramUserId : '';
+  if (!targetInstagramUserId) throw new InstagramAccountMismatchError();
   const connection = await db.collection('instagram_connections').findOne({ workspaceId: workspaceObjectId });
-  if (!connection) throw new Error('Instagram account is no longer connected. Reconnect it in Settings.');
+  if (!connection || String(connection.instagramUserId || '') !== targetInstagramUserId) throw new InstagramAccountMismatchError();
   return {
-    accessToken: await getUsableAccessToken(workspaceId),
-    instagramUserId: String(connection.instagramUserId),
+    accessToken: await getUsableAccessToken(workspaceId, targetInstagramUserId),
+    instagramUserId: targetInstagramUserId,
     videoObjectKey: String(publication.videoObjectKey),
     caption: String(publication.caption),
     apiVersion: appConfig().apiVersion,
@@ -437,13 +460,16 @@ export async function markInstagramPublicationFailed(input: { workspaceId: strin
   if (!publication || ['published', 'uncertain'].includes(String(publication.status))) return;
   const uncertain = publication.status === 'publishing' || publication.publishAttemptedAt instanceof Date;
   const errorName = input.error instanceof Error ? input.error.name : 'ProviderError';
+  const errorMessage = input.error instanceof InstagramAccountMismatchError
+    ? input.error.message
+    : uncertain
+      ? 'Instagram may have accepted the post, but confirmation was not received. Check Instagram before retrying.'
+      : `Instagram publishing failed (${errorName}).`;
   await db.collection('instagram_publications').updateOne(
     { _id: publication._id, status: { $nin: ['published', 'uncertain'] } },
     { $set: {
       status: uncertain ? 'uncertain' : 'failed',
-      errorMessage: uncertain
-        ? 'Instagram may have accepted the post, but confirmation was not received. Check Instagram before retrying.'
-        : `Instagram publishing failed (${errorName}).`,
+      errorMessage,
       updatedAt: new Date(),
     } },
   );
@@ -512,6 +538,7 @@ export async function getInstagramContainerStatusForWorkspace(input: { workspace
 export async function publishInstagramForWorkspace(input: { workspaceId: string; reelId: string; revisionId: string; containerId: string }) {
   const context = await getInstagramPublicationContext(input.workspaceId, input.reelId, input.revisionId);
   if (!context) throw new Error('Instagram publication is no longer active.');
+  await setInstagramPublicationStatus({ ...input, status: 'publishing' });
   return publishInstagramContainerNow({
     accessToken: context.accessToken,
     apiVersion: context.apiVersion,
@@ -520,7 +547,8 @@ export async function publishInstagramForWorkspace(input: { workspaceId: string;
   });
 }
 
-export async function getInstagramPermalinkForWorkspace(input: { workspaceId: string; mediaId: string }) {
-  const accessToken = await getUsableAccessToken(input.workspaceId);
-  return getInstagramPermalink({ accessToken, apiVersion: appConfig().apiVersion, mediaId: input.mediaId });
+export async function getInstagramPermalinkForWorkspace(input: { workspaceId: string; reelId: string; revisionId: string; mediaId: string }) {
+  const context = await getInstagramPublicationContext(input.workspaceId, input.reelId, input.revisionId);
+  if (!context) throw new Error('Instagram publication is no longer active.');
+  return getInstagramPermalink({ accessToken: context.accessToken, apiVersion: context.apiVersion, mediaId: input.mediaId });
 }

@@ -67,14 +67,13 @@ export const publishApprovedInstagramReelWorkflow = inngest.createFunction(
     }
     if (!ready) throw new Error('Instagram media processing did not finish before the publishing window ended.');
 
-    await step.run('mark-instagram-publish-attempted', () => setInstagramPublicationStatus({ ...data, status: 'publishing' }));
     const instagramMediaId = await step.run('publish-instagram-container', () => publishInstagramForWorkspace({
       ...data,
       containerId,
     }));
     const permalink = await step.run('read-instagram-permalink', async () => {
       try {
-        return await getInstagramPermalinkForWorkspace({ workspaceId: data.workspaceId, mediaId: instagramMediaId });
+        return await getInstagramPermalinkForWorkspace({ ...data, mediaId: instagramMediaId });
       } catch {
         return null;
       }

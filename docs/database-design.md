@@ -264,7 +264,7 @@ One workspace connection for its Instagram professional account. Store the Insta
 
 ### instagram_publications
 
-One record per approved Reel revision, enforced by a unique `(workspaceId, revisionId)` index. Store the caption, private R2 object key, Meta container ID, published media ID/permalink, status, timestamps, and sanitized error. States are `queued`, `processing`, `publishing`, `published`, `failed`, and `uncertain`. Never store plaintext access tokens or signed URLs. Mark a publish attempt uncertain if the provider may have accepted it but the response was lost; do not automatically retry an ambiguous publication.
+One record per approved Reel revision, enforced by a unique `(workspaceId, revisionId)` index. Store the Instagram user ID that was connected when queued, caption, private R2 object key, Meta container ID, published media ID/permalink, status, timestamps, and sanitized error. Every worker call verifies that the workspace is still connected to the pinned Instagram user before using its token. States are `queued`, `processing`, `publishing`, `published`, `failed`, and `uncertain`. Never store plaintext access tokens or signed URLs. Mark a publish attempt uncertain if the provider may have accepted it but the response was lost; do not automatically retry an ambiguous publication.
 ### outbox_events
 
 Recommended for reliable event delivery between MongoDB and Inngest. Create the job and an outbox event in the same MongoDB transaction. A dispatcher sends pending events and marks them delivered; retries use a stable event ID.
