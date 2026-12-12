@@ -1,4 +1,4 @@
-import { generateReel } from '@/lib/pipeline';
+import { generateReel, type ReelGenerationInput } from '@/lib/pipeline';
 import { claimWorkspaceGenerationJob, failGeneration, getWorkspaceGenerationInput } from '@/lib/reel-repository';
 import { inngest } from '@/lib/inngest';
 
@@ -50,8 +50,12 @@ export const generateReelWorkflow = inngest.createFunction(
     const data = event.data as GenerationEventData;
     const claimed = await step.run('claim-generation-job', () => claimWorkspaceGenerationJob(data.workspaceId, data.jobId));
     if (!claimed) return { jobId: data.jobId, status: 'not_claimed' };
-    const input = await step.run('load-generation-input', () => getWorkspaceGenerationInput(data.workspaceId, data.jobId));
-    if (!input) return { jobId: data.jobId, status: 'not_active' };
+    const loadedInput = await step.run('load-generation-input', () => getWorkspaceGenerationInput(data.workspaceId, data.jobId));
+    if (!loadedInput) return { jobId: data.jobId, status: 'not_active' };
+    const input = loadedInput as unknown as ReelGenerationInput;
+    if (input.approvedPlan) {
+      input.approvedPlan.preflight.checkedAt = new Date(String(input.approvedPlan.preflight.checkedAt));
+    }
 
     const durableStepRunner = async <T>(id: string, operation: () => Promise<T>) => (
       await step.run(id, operation) as unknown as T

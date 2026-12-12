@@ -43,6 +43,7 @@ export type ReelGenerationInput = {
   jobId: string;
   mediaId?: string;
   mode?: 'full' | 'render_only';
+  approvedPlan?: ReelPlan;
   renderOnly?: {
     revisionId: string;
     title: string;
@@ -234,7 +235,13 @@ export async function generateReel(input: ReelGenerationInput, stepRunner?: Dura
 
     const plan = await runStep('generation-planning', async () => {
       await beginStep('planning');
-      const generatedPlan = await createReelPlan(input.generationPrompt || input.topic, input.audience, input.tone, configuredWordsPerMinute, input.revisionInstructions);
+      const generatedPlan = input.approvedPlan || await createReelPlan(
+        input.generationPrompt || input.topic,
+        input.audience,
+        input.tone,
+        configuredWordsPerMinute,
+        input.revisionInstructions,
+      );
       await finishStep('planning');
       return generatedPlan;
     });

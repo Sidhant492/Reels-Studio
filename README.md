@@ -32,10 +32,11 @@ Local development explicitly uses Inngest Dev Server mode. The app returns `202 
 
 ## Workspace data and safeguards
 
-- Reels and preferences load from authenticated workspace APIs. Preferences are stored per member in MongoDB; older browser preferences and Reels are migrated once and cleared only after the server save succeeds. Session storage is used only to resume an uncertain in-progress request.
-- Full and scene generation routes share a MongoDB-backed limit of five requests per member per ten minutes. The usage panel reports Gemini tokens, ElevenLabs characters, and configured cost estimates for the last 30 days.
-- To show estimated USD costs, configure `GEMINI_INPUT_USD_PER_MILLION_TOKENS`, `GEMINI_OUTPUT_USD_PER_MILLION_TOKENS`, and `ELEVENLABS_USD_PER_1000_CHARACTERS` using the rates for your provider accounts. Estimates include prompt refinement calls and remain hidden if any generation or prompt call in the period lacks complete usage data.
-- Owner and editor members can delete completed Reels from the review page. Deletion removes scripts, revisions, jobs, and private media; active generation must be cancelled first. A usage-only record remains for workspace accounting. Automatic expiry is not configured until the team chooses a retention period.
+- Reels and preferences load from authenticated workspace APIs. Preferences are stored per member in MongoDB; older browser preferences and Reels are migrated once and cleared only after the server save succeeds. Session storage holds the active script preview and resumes an uncertain in-progress request; saved preview plans expire after seven days.
+- Full and scene generation routes share a MongoDB-backed limit of five requests per member per ten minutes; script previews have their own five-per-ten-minute limit. The usage panel reports Gemini tokens across generation jobs, prompt refinements, and script previews, ElevenLabs characters, and configured cost estimates for the last 30 days.
+- Before voiceover or video rendering, the create flow saves a Gemini narration and storyboard preview; the approved preview plan is used unchanged for generation and expires after seven days.
+- To show estimated USD costs, configure `GEMINI_INPUT_USD_PER_MILLION_TOKENS`, `GEMINI_OUTPUT_USD_PER_MILLION_TOKENS`, and `ELEVENLABS_USD_PER_1000_CHARACTERS` using the rates for your provider accounts. Estimates include prompt refinement and script preview calls and remain hidden if any generation or Gemini request in the period lacks complete usage data.
+- Owner and editor members can delete completed Reels from the review page. Deletion removes scripts, revisions, jobs, and private media; active generation must be cancelled first. A usage-only record remains for workspace accounting. Automatic Reel and media expiry is not configured until the team chooses a retention period.
 
 ## Useful commands
 

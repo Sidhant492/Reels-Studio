@@ -22,7 +22,7 @@ export async function GET(request: Request) {
     const startDate = new Date(Date.now() - periodDays * 24 * 60 * 60 * 1000);
     const db = await getMongoDb();
     const pipeline = [
-      { $match: { workspaceId: new ObjectId(access.context.workspace.id), createdAt: { $gte: startDate }, usageSnapshotted: { $ne: true }, sourceType: { $ne: 'prompt_refinement' } } },
+      { $match: { workspaceId: new ObjectId(access.context.workspace.id), createdAt: { $gte: startDate }, usageSnapshotted: { $ne: true }, sourceType: { $nin: ['prompt_refinement', 'script_preview'] } } },
       { $group: {
         _id: null,
         generations: { $sum: 1 },
@@ -36,13 +36,15 @@ export async function GET(request: Request) {
       } },
     ];
     const promptPipeline = [
-      { $match: { workspaceId: new ObjectId(access.context.workspace.id), createdAt: { $gte: startDate }, sourceType: 'prompt_refinement' } },
+      { $match: { workspaceId: new ObjectId(access.context.workspace.id), createdAt: { $gte: startDate }, sourceType: { $in: ['prompt_refinement', 'script_preview'] } } },
       { $group: {
         _id: null,
-        promptRequests: { $sum: 1 },
+        promptRequests: { $sum: { $cond: [{ $eq: ['$sourceType', 'prompt_refinement'] }, 1, 0] } },
+        scriptPreviews: { $sum: { $cond: [{ $eq: ['$sourceType', 'script_preview'] }, 1, 0] } },
         geminiTokens: { $sum: { $ifNull: ['$usage.geminiTokens', 0] } },
         estimatedCost: { $sum: { $ifNull: ['$usage.estimatedCost', 0] } },
-        costTrackedPromptRequests: { $sum: { $cond: [{ $eq: ['$usage.costEstimateComplete', true] }, 1, 0] } },
+        costTrackedPromptRequests: { $sum: { $cond: [{ $and: [{ $eq: ['$sourceType', 'prompt_refinement'] }, { $eq: ['$usage.costEstimateComplete', true] }] }, 1, 0] } },
+        costTrackedScriptPreviews: { $sum: { $cond: [{ $and: [{ $eq: ['$sourceType', 'script_preview'] }, { $eq: ['$usage.costEstimateComplete', true] }] }, 1, 0] } },
         currency: { $max: '$usage.currency' },
       } },
     ];
@@ -57,6 +59,7 @@ export async function GET(request: Request) {
     const summary = {
       generations: (active.generations || 0) + (deleted.generations || 0),
       promptRequests: prompts.promptRequests || 0,
+      scriptPreviews: prompts.scriptPreviews || 0,
       succeeded: (active.succeeded || 0) + (deleted.succeeded || 0),
       failed: (active.failed || 0) + (deleted.failed || 0),
       geminiTokens: (active.geminiTokens || 0) + (deleted.geminiTokens || 0) + (prompts.geminiTokens || 0),
@@ -64,10 +67,11 @@ export async function GET(request: Request) {
       estimatedCost: (active.estimatedCost || 0) + (deleted.estimatedCost || 0) + (prompts.estimatedCost || 0),
       costTrackedJobs: (active.costTrackedJobs || 0) + (deleted.costTrackedJobs || 0),
       costTrackedPromptRequests: prompts.costTrackedPromptRequests || 0,
+      costTrackedScriptPreviews: prompts.costTrackedScriptPreviews || 0,
       currency: active.currency || deleted.currency || prompts.currency || null,
     };
-    const totalProviderCalls = summary.generations + summary.promptRequests;
-    const trackedProviderCalls = summary.costTrackedJobs + summary.costTrackedPromptRequests;
+    const totalProviderCalls = summary.generations + summary.promptRequests + summary.scriptPreviews;
+    const trackedProviderCalls = summary.costTrackedJobs + summary.costTrackedPromptRequests + summary.costTrackedScriptPreviews;
     const costEstimateStatus = totalProviderCalls === 0
       ? 'empty'
       : trackedProviderCalls === totalProviderCalls
@@ -80,6 +84,7 @@ export async function GET(request: Request) {
       periodDays,
       generations: summary.generations,
       promptRequests: summary.promptRequests,
+      scriptPreviews: summary.scriptPreviews,
       succeeded: summary.succeeded,
       failed: summary.failed,
       geminiTokens: summary.geminiTokens,
@@ -87,6 +92,7 @@ export async function GET(request: Request) {
       estimatedCost: costEstimateStatus === 'complete' ? summary.estimatedCost : null,
       costTrackedJobs: summary.costTrackedJobs,
       costTrackedPromptRequests: summary.costTrackedPromptRequests,
+      costTrackedScriptPreviews: summary.costTrackedScriptPreviews,
       costEstimateStatus,
       currency: summary.currency,
       requestId,

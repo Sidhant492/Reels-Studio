@@ -28,6 +28,7 @@ type StartGenerationInput = {
   voiceSelection: string;
   providerVoiceId: string;
   modelId: string;
+  planPreviewId: string;
 };
 
 function toObjectId(value: string) {
@@ -60,6 +61,8 @@ export async function ensureReelIndexes() {
         db.collection('generation_jobs').createIndex({ workspaceId: 1, createdAt: -1 }),
         db.collection('usage_events').createIndex({ workspaceId: 1, sourceJobId: 1 }, { unique: true }),
         db.collection('usage_events').createIndex({ workspaceId: 1, createdAt: -1 }),
+        db.collection('generation_plan_previews').createIndex({ workspaceId: 1, createdAt: -1 }),
+        db.collection('generation_plan_previews').createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }),
         db.collection('reel_revisions').createIndex(
           { workspaceId: 1, generationJobId: 1 },
           { unique: true, partialFilterExpression: { generationJobId: { $type: 'objectId' } } },
@@ -75,6 +78,36 @@ export async function ensureReelIndexes() {
     });
   }
   await indexesPromise;
+}
+
+export async function createWorkspacePlanPreview(input: {
+  workspaceId: string;
+  userId: string;
+  topic: string;
+  generationPrompt: string;
+  audience: string;
+  tone: string;
+  plan: ReelPlan;
+}) {
+  await ensureReelIndexes();
+  const { usage: _usage, ...planSnapshot } = input.plan;
+  const now = new Date();
+  const previewId = new ObjectId();
+  const expiresAt = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
+  await (await getMongoDb()).collection('generation_plan_previews').insertOne({
+    _id: previewId,
+    workspaceId: toObjectId(input.workspaceId),
+    createdBy: input.userId,
+    status: 'ready',
+    topic: input.topic,
+    generationPrompt: input.generationPrompt,
+    audience: input.audience,
+    tone: input.tone,
+    plan: planSnapshot,
+    createdAt: now,
+    expiresAt,
+  });
+  return { previewId: previewId.toHexString(), expiresAt };
 }
 
 export async function createGenerationRecords(input: StartGenerationInput) {
@@ -93,6 +126,28 @@ export async function createGenerationRecords(input: StartGenerationInput) {
       jobId: String(existing._id),
       status: String(existing.status),
     };
+  }
+
+  if (!ObjectId.isValid(input.planPreviewId)) throw new Error('SCRIPT_PREVIEW_REQUIRED');
+  const planPreview = await db.collection('generation_plan_previews').findOne({
+    _id: toObjectId(input.planPreviewId),
+    workspaceId,
+    createdBy: input.userId,
+    status: 'ready',
+    expiresAt: { $gt: new Date() },
+  });
+  if (!planPreview
+    || planPreview.topic !== input.topic
+    || planPreview.generationPrompt !== (input.generationPrompt?.trim() || input.topic)
+    || planPreview.audience !== input.audience
+    || planPreview.tone !== input.tone) {
+    throw new Error('SCRIPT_PREVIEW_EXPIRED');
+  }
+  const approvedPlan = planPreview.plan as ReelPlan | undefined;
+  if (!approvedPlan || typeof approvedPlan.title !== 'string' || typeof approvedPlan.script !== 'string'
+    || !Array.isArray(approvedPlan.scenes) || approvedPlan.scenes.length < 3
+    || approvedPlan.preflight?.status !== 'passed') {
+    throw new Error('SCRIPT_PREVIEW_INVALID');
   }
 
   const now = new Date();
@@ -134,7 +189,9 @@ export async function createGenerationRecords(input: StartGenerationInput) {
       completedAt: null,
       artifactIds: [],
     })),
-    promptSnapshot: { topic: input.topic, generationPrompt: input.generationPrompt?.trim() || input.topic, audience: input.audience, tone: input.tone },
+    promptSnapshot: { topic: input.topic, generationPrompt: input.generationPrompt?.trim() || input.topic, audience: input.audience, tone: input.tone, planPreviewId: input.planPreviewId },
+    planSnapshot: approvedPlan,
+    preflight: approvedPlan.preflight,
     voiceProfileSnapshot: {
       profileKey: input.voiceSelection,
       provider: 'elevenlabs',
@@ -143,16 +200,15 @@ export async function createGenerationRecords(input: StartGenerationInput) {
     },
     providerRequestIds: { gemini: null, elevenlabs: null },
     usage: {
-      geminiInputTokens: null,
-      geminiOutputTokens: null,
-      geminiTokens: null,
-      geminiPlanAttempts: null,
+      geminiInputTokens: 0,
+      geminiOutputTokens: 0,
+      geminiTokens: 0,
+      geminiPlanAttempts: 0,
       elevenlabsCharacters: null,
       estimatedCost: null,
       currency: null,
       costEstimateComplete: false,
     },
-    preflight: null,
     error: null,
     createdAt: now,
     startedAt: null,
@@ -597,10 +653,12 @@ export async function createRevisionFromPlan(input: {
         $set: {
           revisionId,
           preflight: input.plan.preflight,
-          'usage.geminiInputTokens': input.plan.usage?.geminiInputTokens ?? null,
-          'usage.geminiOutputTokens': input.plan.usage?.geminiOutputTokens ?? null,
-          'usage.geminiTokens': input.plan.usage?.geminiTokens ?? null,
-          'usage.geminiPlanAttempts': input.plan.preflight.attempts,
+          ...(input.plan.usage ? {
+            'usage.geminiInputTokens': input.plan.usage.geminiInputTokens,
+            'usage.geminiOutputTokens': input.plan.usage.geminiOutputTokens,
+            'usage.geminiTokens': input.plan.usage.geminiTokens,
+            'usage.geminiPlanAttempts': input.plan.preflight.attempts,
+          } : {}),
           updatedAt: now,
         },
       },
@@ -686,14 +744,16 @@ export async function updateGenerationUsage(input: {
   await jobs.updateOne(filter, { $set: set });
 }
 
-export async function recordPromptRefinementUsage(input: {
+export async function recordGeminiUsageEvent(input: {
   workspaceId: string;
   requestId: string;
+  sourceType?: 'prompt_refinement' | 'script_preview';
   model: string;
   status: 'succeeded' | 'failed';
   geminiInputTokens: number | null;
   geminiOutputTokens: number | null;
   geminiTokens: number | null;
+  usageComplete?: boolean;
 }) {
   const readRate = (name: string) => {
     const value = process.env[name]?.trim() || '';
@@ -705,7 +765,7 @@ export async function recordPromptRefinementUsage(input: {
   const outputRate = readRate('GEMINI_OUTPUT_USD_PER_MILLION_TOKENS');
   const inputTokens = input.geminiInputTokens;
   const outputTokens = input.geminiOutputTokens;
-  const complete = inputRate !== null && outputRate !== null
+  const complete = input.usageComplete !== false && inputRate !== null && outputRate !== null
     && typeof inputTokens === 'number' && Number.isFinite(inputTokens)
     && typeof outputTokens === 'number' && Number.isFinite(outputTokens);
   const estimatedCost = complete
@@ -717,7 +777,7 @@ export async function recordPromptRefinementUsage(input: {
     _id: eventId,
     workspaceId: toObjectId(input.workspaceId),
     sourceJobId: eventId,
-    sourceType: 'prompt_refinement',
+    sourceType: input.sourceType || 'prompt_refinement',
     sourceRequestId: input.requestId,
     provider: 'gemini',
     model: input.model,
@@ -1081,9 +1141,11 @@ export async function getWorkspaceGenerationInput(workspaceIdValue: string, jobI
     || typeof voice.providerVoiceId !== 'string' || typeof voice.profileKey !== 'string') {
     throw new Error('Generation job is missing its saved prompt or voice settings.');
   }
+  const savedPlan = job.planSnapshot as ReelPlan | undefined;
   return {
     topic: prompt.topic,
     generationPrompt: typeof prompt.generationPrompt === 'string' ? prompt.generationPrompt : prompt.topic,
+    ...(savedPlan ? { approvedPlan: savedPlan } : {}),
     audience: prompt.audience,
     tone: prompt.tone,
     voiceId: voice.providerVoiceId,

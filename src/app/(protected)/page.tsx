@@ -7,9 +7,63 @@ import { loadAccountPreferences } from '@/lib/legacy-preference-migration';
 
 type Voice = { voice_id: string; name: string; labels?: Record<string, string> };
 type Reel = SavedProject;
-type GenerationPayload = { topic: string; generationPrompt?: string; voiceId: string; audience: string; tone: string };
-type PendingGeneration = { idempotencyKey: string; payload: GenerationPayload; jobId?: string };
+type GenerationPayload = { topic: string; generationPrompt?: string; planPreviewId?: string; voiceId: string; audience: string; tone: string };
+type ScriptPreview = {
+  previewId: string;
+  expiresAt: string;
+  topic: string;
+  generationPrompt: string;
+  audience: string;
+  tone: string;
+  preview: {
+    title: string;
+    script: string;
+    scenes: Array<{ heading: string; narration: string; onScreenText: string; visualType: string; visualLabels: string[] }>;
+    preflight: { scriptWordCount: number; estimatedDurationSeconds: number; targetWordRange: { min: number; max: number } };
+  };
+};
+type PendingGeneration = { idempotencyKey: string; payload: GenerationPayload; jobId?: string; scriptPreview?: ScriptPreview };
 type PromptMessage = { id: string; role: 'assistant' | 'user'; content: string };
+
+function isScriptPreview(value: unknown): value is ScriptPreview {
+  if (!value || typeof value !== 'object') return false;
+  const preview = value as Partial<ScriptPreview>;
+  return typeof preview.previewId === 'string' && /^[0-9a-f]{24}$/i.test(preview.previewId)
+    && typeof preview.expiresAt === 'string'
+    && typeof preview.topic === 'string' && typeof preview.generationPrompt === 'string'
+    && typeof preview.audience === 'string' && typeof preview.tone === 'string'
+    && !!preview.preview && typeof preview.preview.title === 'string' && typeof preview.preview.script === 'string'
+    && Array.isArray(preview.preview.scenes)
+    && preview.preview.scenes.every((scene) => scene && typeof scene.heading === 'string' && typeof scene.narration === 'string' && typeof scene.onScreenText === 'string')
+    && typeof preview.preview.preflight?.scriptWordCount === 'number'
+    && typeof preview.preview.preflight?.estimatedDurationSeconds === 'number';
+}
+
+function scriptPreviewStorageKey() {
+  const userId = document.querySelector<HTMLElement>('.app-shell')?.dataset.userId || 'unknown-user';
+  return `reelstudio.script-preview.v1:${userId}`;
+}
+
+function readScriptPreview(): ScriptPreview | null {
+  try {
+    const raw = sessionStorage.getItem(scriptPreviewStorageKey());
+    if (!raw) return null;
+    const preview: unknown = JSON.parse(raw);
+    return isScriptPreview(preview) && Date.parse(preview.expiresAt) > Date.now() ? preview : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeScriptPreview(value: ScriptPreview | null) {
+  try {
+    const key = scriptPreviewStorageKey();
+    if (value) sessionStorage.setItem(key, JSON.stringify(value));
+    else sessionStorage.removeItem(key);
+  } catch {
+    // The server-side preview remains available during this page session.
+  }
+}
 
 function pendingGenerationStorageKey() {
   const userId = document.querySelector<HTMLElement>('.app-shell')?.dataset.userId || 'unknown-user';
@@ -26,11 +80,13 @@ function readPendingGeneration(): PendingGeneration | null {
     if (typeof value.idempotencyKey !== 'string' || value.idempotencyKey.length < 16 || value.idempotencyKey.length > 128
       || !payload || typeof payload.topic !== 'string' || typeof payload.voiceId !== 'string'
       || typeof payload.audience !== 'string' || typeof payload.tone !== 'string'
+      || (payload.planPreviewId !== undefined && (typeof payload.planPreviewId !== 'string' || !/^[0-9a-f]{24}$/i.test(payload.planPreviewId)))
       || (jobId !== undefined && (typeof jobId !== 'string' || !/^[0-9a-f]{24}$/i.test(jobId)))) {
       sessionStorage.removeItem(pendingGenerationStorageKey());
       return null;
     }
-    return { idempotencyKey: value.idempotencyKey, payload, ...(jobId ? { jobId } : {}) };
+    const scriptPreview = isScriptPreview(value.scriptPreview) ? value.scriptPreview : undefined;
+    return { idempotencyKey: value.idempotencyKey, payload, ...(jobId ? { jobId } : {}), ...(scriptPreview ? { scriptPreview } : {}) };
   } catch {
     return null;
   }
@@ -81,6 +137,9 @@ export default function Home() {
   const [promptBusy, setPromptBusy] = useState(false);
   const [promptFinalized, setPromptFinalized] = useState(false);
   const [promptError, setPromptError] = useState('');
+  const [scriptPreview, setScriptPreview] = useState<ScriptPreview | null>(null);
+  const [previewBusy, setPreviewBusy] = useState(false);
+  const [previewError, setPreviewError] = useState('');
   const [voices, setVoices] = useState<Voice[]>([]);
   const [voiceId, setVoiceId] = useState('');
   const [audience, setAudience] = useState(DEFAULT_PREFERENCES.audience);
@@ -96,6 +155,7 @@ export default function Home() {
 
   useEffect(() => {
     const pending = readPendingGeneration();
+    const savedPreview = pending ? null : readScriptPreview();
     if (pending) {
       pendingGenerationRef.current = pending;
       setRetryingSameGeneration(true);
@@ -107,7 +167,15 @@ export default function Home() {
       setAudience(pending.payload.audience);
       setTone(pending.payload.tone);
       setVoiceId(pending.payload.voiceId);
+      setScriptPreview(pending.scriptPreview || null);
       setStatus('A previous request may still be running. Retrying will reuse the same generation.');
+    } else if (savedPreview) {
+      setScriptPreview(savedPreview);
+      setTopic(savedPreview.topic);
+      setWorkingPrompt(savedPreview.generationPrompt);
+      setPromptFinalized(true);
+      setAudience(savedPreview.audience);
+      setTone(savedPreview.tone);
     }
 
     void (async () => {
@@ -118,7 +186,7 @@ export default function Home() {
         const allVoices = voicesData.voices as Voice[];
         setVoices(allVoices);
         const preferences = await loadAccountPreferences(allVoices.map((voice) => voice.voice_id));
-        if (!pending) {
+        if (!pending && !savedPreview) {
           setAudience(preferences.audience || DEFAULT_PREFERENCES.audience);
           setTone(preferences.tone || DEFAULT_PREFERENCES.tone);
         }
@@ -178,6 +246,7 @@ export default function Home() {
           }
 
           clearPendingAttempt();
+          clearScriptPreview();
           setReel(reelData.reel);
           setError('');
           setStatus('Your Reel is ready to review.');
@@ -206,12 +275,19 @@ export default function Home() {
     };
   }, [pendingJobId, retryingSameGeneration]);
 
+  function clearScriptPreview() {
+    setScriptPreview(null);
+    setPreviewError('');
+    writeScriptPreview(null);
+  }
+
   function resetPromptReview() {
     setWorkingPrompt('');
     setPromptMessages([]);
     setPromptFeedback('');
     setPromptFinalized(false);
     setPromptError('');
+    clearScriptPreview();
   }
 
   function handleTopicChange(nextTopic: string) {
@@ -253,6 +329,7 @@ export default function Home() {
 
       setWorkingPrompt(data.prompt);
       setPromptFinalized(false);
+      clearScriptPreview();
       setPromptMessages((current) => [
         ...current,
         ...(feedback ? [{ id: crypto.randomUUID(), role: 'user' as const, content: feedback }] : []),
@@ -263,6 +340,51 @@ export default function Home() {
       setPromptError(cause instanceof Error ? cause.message : 'Gemini could not update the prompt. Try again.');
     } finally {
       setPromptBusy(false);
+    }
+  }
+
+  async function previewScript() {
+    if (!promptFinalized || workingPrompt.trim().length < 4) {
+      setPromptError('Finalize the creative prompt before preparing the narration preview.');
+      return;
+    }
+    setPreviewBusy(true);
+    setPreviewError('');
+    setStatus('Gemini is preparing your narration and storyboard. No voiceover or video will start yet.');
+    try {
+      const response = await fetch('/api/generate/preview', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          topic: topic.trim(),
+          generationPrompt: workingPrompt.trim(),
+          audience,
+          tone,
+        }),
+      });
+      const data = await response.json() as { previewId?: unknown; expiresAt?: unknown; topic?: unknown; generationPrompt?: unknown; audience?: unknown; tone?: unknown; preview?: unknown; message?: unknown; error?: unknown };
+      const received = {
+        previewId: data.previewId,
+        expiresAt: data.expiresAt,
+        topic: data.topic,
+        generationPrompt: data.generationPrompt,
+        audience: data.audience,
+        tone: data.tone,
+        preview: data.preview,
+      };
+      if (!response.ok || !isScriptPreview(received)) {
+        throw new Error(typeof data.message === 'string' ? data.message : typeof data.error === 'string' ? data.error : 'Could not prepare the script preview.');
+      }
+      setScriptPreview(received);
+      writeScriptPreview(received);
+      setReel(null);
+      setError('');
+      setStatus('Review the exact narration and storyboard before generating the voiceover.');
+    } catch (cause) {
+      setPreviewError(cause instanceof Error ? cause.message : 'Gemini could not prepare a script preview. Try again.');
+      setStatus('Script preview could not be prepared.');
+    } finally {
+      setPreviewBusy(false);
     }
   }
 
@@ -289,22 +411,30 @@ export default function Home() {
     }
   }
 
-  async function generate(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!promptFinalized || workingPrompt.trim().length < 4) {
-      setPromptError('Review and finalize Gemini’s prompt before generating a Reel.');
+  async function generate() {
+    const approvedPreview = scriptPreview;
+    if (!retryingSameGeneration && (!promptFinalized || workingPrompt.trim().length < 4 || !approvedPreview || !voiceId)) {
+      setPreviewError(!approvedPreview ? 'Prepare and review the narration preview before generating a Reel.' : !voiceId ? 'Choose a voice before generating the Reel.' : 'Review and finalize Gemini’s prompt before generating a Reel.');
       return;
     }
     setBusy(true);
     setError('');
     setReel(null);
-    setStatus('Creating your Reel. This can take a few minutes…');
+    setStatus('Generating your approved narration as a Reel. This can take a few minutes…');
 
     let pending = pendingGenerationRef.current || readPendingGeneration();
     if (!pending) {
       pending = {
         idempotencyKey: crypto.randomUUID(),
-        payload: { topic: topic.trim(), generationPrompt: workingPrompt.trim(), voiceId, audience, tone },
+        payload: {
+          topic: topic.trim(),
+          generationPrompt: workingPrompt.trim(),
+          planPreviewId: approvedPreview?.previewId,
+          voiceId,
+          audience,
+          tone,
+        },
+        ...(approvedPreview ? { scriptPreview: approvedPreview } : {}),
       };
       pendingGenerationRef.current = pending;
       writePendingGeneration(pending);
@@ -361,6 +491,11 @@ export default function Home() {
           keepForSameAttempt(data.jobId);
           setError('The generation is saved but the workflow could not be queued. Retry to dispatch this same job.');
           setStatus('Generation is waiting to be queued.');
+        } else if (data.error === 'SCRIPT_PREVIEW_REQUIRED' || data.error === 'SCRIPT_PREVIEW_EXPIRED' || data.error === 'SCRIPT_PREVIEW_INVALID') {
+          clearAttempt();
+          clearScriptPreview();
+          setPreviewError(data.message || 'Prepare a fresh script preview before creating the Reel.');
+          setStatus('Prepare and review a fresh script preview to continue.');
         } else {
           clearAttempt();
           setError(existingRequest && data.status === 'failed'
@@ -379,6 +514,7 @@ export default function Home() {
       }
 
       clearAttempt();
+      clearScriptPreview();
       setReel(data as Reel);
       setStatus('Your Reel is ready to review.');
     } catch {
@@ -388,6 +524,12 @@ export default function Home() {
     } finally {
       setBusy(false);
     }
+  }
+
+  function handleCreateSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (retryingSameGeneration || scriptPreview) void generate();
+    else void previewScript();
   }
 
   return (
@@ -405,13 +547,13 @@ export default function Home() {
             <div><h2 id="idea-heading">Start with an idea</h2><p>What should your Reel explain?</p></div>
           </div>
 
-          <form className="prompt-form" onSubmit={generate}>
+          <form className="prompt-form" onSubmit={handleCreateSubmit}>
             <label htmlFor="topic">Starting idea</label>
             <textarea
               id="topic"
               value={topic}
               onChange={(event) => handleTopicChange(event.target.value)}
-              disabled={busy || promptBusy || retryingSameGeneration}
+              disabled={busy || promptBusy || previewBusy || retryingSameGeneration}
               maxLength={800}
               required
               placeholder="For example, how do solar panels work?"
@@ -455,7 +597,7 @@ export default function Home() {
                     className="secondary-button prompt-workshop-button"
                     type="button"
                     onClick={() => void refinePrompt()}
-                    disabled={promptBusy || busy || retryingSameGeneration || topic.trim().length < 4}
+                    disabled={promptBusy || previewBusy || busy || retryingSameGeneration || topic.trim().length < 4}
                   >
                     {promptBusy ? <><span className="small-spinner" aria-hidden="true" /> Drafting with Gemini…</> : 'Draft a prompt with Gemini'}
                   </button>
@@ -483,12 +625,13 @@ export default function Home() {
                     onChange={(event) => {
                       setWorkingPrompt(event.target.value);
                       setPromptFinalized(false);
+                      clearScriptPreview();
                     }}
-                    disabled={promptBusy || busy || retryingSameGeneration}
+                    disabled={promptBusy || previewBusy || busy || retryingSameGeneration}
                     maxLength={800}
                     aria-describedby="working-prompt-help"
                   />
-                  <p className="prompt-editor-help" id="working-prompt-help">Edit this directly or ask Gemini to revise it. The final text is what the Reel generator receives.</p>
+                  <p className="prompt-editor-help" id="working-prompt-help">Edit this brief or ask Gemini to revise it. Gemini will use it to draft the narration and scene plan for your review.</p>
 
                   {!promptFinalized ? (
                     <>
@@ -499,7 +642,7 @@ export default function Home() {
                           id="prompt-feedback"
                           value={promptFeedback}
                           onChange={(event) => setPromptFeedback(event.target.value)}
-                          disabled={promptBusy || busy || retryingSameGeneration}
+                          disabled={promptBusy || previewBusy || busy || retryingSameGeneration}
                           maxLength={500}
                           placeholder="For example: Add a hook that feels familiar to Indian students and make the opening more energetic."
                         />
@@ -516,7 +659,7 @@ export default function Home() {
                         </div>
                       </div>
                       <div className="prompt-workshop-actions">
-                        <button className="prompt-reset-button" type="button" onClick={resetPromptReview} disabled={promptBusy || busy || retryingSameGeneration}>Start over</button>
+                        <button className="prompt-reset-button" type="button" onClick={resetPromptReview} disabled={promptBusy || previewBusy || busy || retryingSameGeneration}>Start over</button>
                         <button
                           className="prompt-finalize-button"
                           type="button"
@@ -526,7 +669,7 @@ export default function Home() {
                               setPromptError('');
                             }
                           }}
-                          disabled={promptBusy || busy || retryingSameGeneration || workingPrompt.trim().length < 4}
+                          disabled={promptBusy || previewBusy || busy || retryingSameGeneration || workingPrompt.trim().length < 4}
                         >
                           Finalize this prompt <span aria-hidden="true">✓</span>
                         </button>
@@ -534,8 +677,8 @@ export default function Home() {
                     </>
                   ) : (
                     <div className="prompt-finalized-state">
-                      <span>Your prompt is approved. Reel generation will use this exact text.</span>
-                      <button className="prompt-reset-button" type="button" onClick={() => setPromptFinalized(false)} disabled={busy || retryingSameGeneration}>Continue refining</button>
+                      <span>Your creative brief is approved. Next, Gemini will draft the narration and scene plan for review.</span>
+                      <button className="prompt-reset-button" type="button" onClick={() => { setPromptFinalized(false); clearScriptPreview(); }} disabled={busy || previewBusy || retryingSameGeneration}>Continue refining</button>
                     </div>
                   )}
                 </>
@@ -544,14 +687,59 @@ export default function Home() {
               {promptError && <div className="error-box prompt-error" role="alert">{promptError}</div>}
             </section>
 
+            {scriptPreview && (
+              <section className="script-preview" aria-labelledby="script-preview-title">
+                <div className="script-preview-header">
+                  <div>
+                    <span className="prompt-workshop-kicker">GEMINI SCRIPT PREVIEW</span>
+                    <h3 id="script-preview-title">Review exactly what will be narrated</h3>
+                    <p>This approved script and scene plan are saved and will be used as-is. ElevenLabs and video rendering start only after you continue.</p>
+                  </div>
+                  <span className="script-duration-chip">~{Math.round(scriptPreview.preview.preflight.estimatedDurationSeconds)} sec</span>
+                </div>
+                <div className="script-preview-meta">
+                  <span>{scriptPreview.preview.preflight.scriptWordCount} words</span>
+                  <span>{scriptPreview.preview.scenes.length} scenes</span>
+                  <span>Target 60–90 sec</span>
+                </div>
+                <div className="script-preview-brief">
+                  <strong>Creative prompt used</strong>
+                  <p>{workingPrompt}</p>
+                </div>
+                <div className="script-preview-copy">
+                  <div className="script-preview-copy-heading"><strong>Exact narration</strong><span>This text is sent to voiceover</span></div>
+                  <pre>{scriptPreview.preview.script}</pre>
+                </div>
+                <div className="script-preview-scenes">
+                  <h4>Scene plan</h4>
+                  <ol>
+                    {scriptPreview.preview.scenes.map((scene, index) => (
+                      <li key={scene.heading + '-' + index}>
+                        <span className="scene-index">{String(index + 1).padStart(2, '0')}</span>
+                        <div><strong>{scene.heading}</strong><span className="script-scene-onscreen">On screen: {scene.onScreenText}</span><p>{scene.narration}</p></div>
+                      </li>
+                    ))}
+                  </ol>
+                </div>
+                {previewError && <div className="error-box prompt-error" role="alert">{previewError}</div>}
+                <div className="script-preview-actions">
+                  <button className="prompt-reset-button" type="button" onClick={() => { setPromptFinalized(false); clearScriptPreview(); }} disabled={busy || previewBusy || retryingSameGeneration}>Edit creative prompt</button>
+                  <button className="secondary-button" type="button" onClick={() => void previewScript()} disabled={busy || previewBusy || retryingSameGeneration}>
+                    {previewBusy ? 'Preparing…' : 'Generate a fresh preview'}
+                  </button>
+                </div>
+              </section>
+            )}
+            {previewError && !scriptPreview && <div className="error-box prompt-error" role="alert">{previewError}</div>}
+
             <div className="generation-note">
               <span className="note-icon" aria-hidden="true">i</span>
-              <span>{retryingSameGeneration ? 'Retrying uses the saved, finalized prompt and request key to avoid duplicate generation.' : promptFinalized ? 'Your finalized prompt is ready. We check script length before using any voiceover credits.' : 'Review and finalize the prompt first. This step does not generate a voiceover or video.'}</span>
+              <span>{retryingSameGeneration ? 'Retrying uses the saved script preview and request key to avoid duplicate generation.' : scriptPreview ? 'The approved script is ready. Continuing starts the selected voiceover and video rendering.' : promptFinalized ? 'Next, Gemini prepares the exact narration and storyboard. No voiceover or video starts during this preview.' : 'Review and finalize the creative prompt first.'}</span>
             </div>
 
-            <button className="generate-button" type="submit" disabled={busy || Boolean(pendingJobId) || (!retryingSameGeneration && (!voiceId || !promptFinalized || workingPrompt.trim().length < 4))}>
-              <span>{busy ? 'Queueing your Reel…' : pendingJobId ? 'Generation in progress' : retryingSameGeneration ? 'Retry same generation' : promptFinalized ? 'Generate Reel' : 'Finalize your prompt to continue'}</span>
-              {busy ? <span className="spinner" aria-hidden="true" /> : <span aria-hidden="true">↑</span>}
+            <button className="generate-button" type="submit" disabled={busy || previewBusy || Boolean(pendingJobId) || (!retryingSameGeneration && (!promptFinalized || (scriptPreview ? !voiceId : workingPrompt.trim().length < 4)))}>
+              <span>{busy ? 'Queueing your Reel…' : previewBusy ? 'Preparing narration preview…' : pendingJobId ? 'Generation in progress' : retryingSameGeneration ? 'Retry same generation' : scriptPreview ? voiceId ? 'Generate Reel from this script' : 'Choose a voice to continue' : promptFinalized ? 'Preview narration & scenes' : 'Finalize your prompt to continue'}</span>
+              {busy || previewBusy ? <span className="spinner" aria-hidden="true" /> : <span aria-hidden="true">↑</span>}
             </button>
             {retryingSameGeneration && pendingJobId && (
               <button className="secondary-button link-button" type="button" onClick={() => void cancelGeneration()} disabled={cancelBusy}>

@@ -47,6 +47,7 @@ export async function POST(request: Request) {
   let audience = '';
   let tone = '';
   let voiceSelection = '';
+  let planPreviewId = '';
   try {
     const body = await request.json() as Record<string, unknown>;
     topic = typeof body.topic === 'string' ? body.topic.trim() : '';
@@ -54,6 +55,7 @@ export async function POST(request: Request) {
     audience = typeof body.audience === 'string' ? body.audience.trim() : 'Indian school and early college students';
     tone = typeof body.tone === 'string' ? body.tone.trim() : 'clear, friendly, and engaging';
     voiceSelection = typeof body.voiceId === 'string' ? body.voiceId.trim() : '';
+    planPreviewId = typeof body.planPreviewId === 'string' ? body.planPreviewId.trim() : '';
     if (topic.length < 4 || topic.length > 800) {
       return NextResponse.json({ error: 'Enter a topic between 4 and 800 characters.', requestId }, { status: 400 });
     }
@@ -102,8 +104,18 @@ export async function POST(request: Request) {
       voiceSelection,
       providerVoiceId,
       modelId: process.env.ELEVENLABS_MODEL_ID || 'eleven_multilingual_v2',
+      planPreviewId,
     });
   } catch (error) {
+    const code = error instanceof Error ? error.message : '';
+    if (code === 'SCRIPT_PREVIEW_REQUIRED' || code === 'SCRIPT_PREVIEW_EXPIRED' || code === 'SCRIPT_PREVIEW_INVALID') {
+      const message = code === 'SCRIPT_PREVIEW_REQUIRED'
+        ? 'Generate and review a script preview before creating the Reel.'
+        : code === 'SCRIPT_PREVIEW_EXPIRED'
+          ? 'This script preview expired or no longer matches the finalized prompt. Generate a fresh preview.'
+          : 'This script preview is invalid. Generate a fresh preview.';
+      return NextResponse.json({ error: code, message, requestId }, { status: 409 });
+    }
     logApiFailure(requestId, '/api/generate create job', error);
     return NextResponse.json({ error: 'Could not create the generation job in MongoDB.', requestId }, { status: 503 });
   }

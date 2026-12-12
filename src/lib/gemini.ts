@@ -134,6 +134,7 @@ export type GeminiTokenUsage = {
   geminiInputTokens: number | null;
   geminiOutputTokens: number | null;
   geminiTokens: number | null;
+  usageComplete?: boolean;
 };
 
 export type ReelPromptRefinement = {
@@ -150,7 +151,7 @@ export class GeminiPromptRefinementError extends Error {
 }
 
 function emptyGeminiTokenUsage(): GeminiTokenUsage {
-  return { geminiInputTokens: null, geminiOutputTokens: null, geminiTokens: null };
+  return { geminiInputTokens: null, geminiOutputTokens: null, geminiTokens: null, usageComplete: false };
 }
 
 function readGeminiTokenUsage(value: unknown): GeminiTokenUsage {
@@ -166,6 +167,7 @@ function readGeminiTokenUsage(value: unknown): GeminiTokenUsage {
     geminiInputTokens: inputTokens,
     geminiOutputTokens: outputTokens,
     geminiTokens: totalTokens ?? (inputTokens !== null && outputTokens !== null ? inputTokens + outputTokens : null),
+    usageComplete: inputTokens !== null && outputTokens !== null,
   };
 }
 
@@ -273,6 +275,13 @@ export async function refineReelPrompt(input: {
   }
   return { message, prompt: refinedPrompt, usage };
 }
+export class GeminiPlanGenerationError extends Error {
+  constructor(message: string, readonly usage: GeminiTokenUsage) {
+    super(message);
+    this.name = 'GeminiPlanGenerationError';
+  }
+}
+
 export async function createReelPlan(
   topic: string,
   audience: string,
@@ -295,21 +304,37 @@ export async function createReelPlan(
   let geminiInputTokens = 0;
   let geminiOutputTokens = 0;
   let hasCompleteUsage = true;
+  let hasAnyUsage = false;
+  const usageSnapshot = (complete = hasCompleteUsage): GeminiTokenUsage => ({
+    geminiInputTokens: hasAnyUsage ? geminiInputTokens : null,
+    geminiOutputTokens: hasAnyUsage ? geminiOutputTokens : null,
+    geminiTokens: hasAnyUsage ? geminiInputTokens + geminiOutputTokens : null,
+    usageComplete: complete && hasCompleteUsage,
+  });
 
   for (let attempt = 1; attempt <= MAX_PLAN_ATTEMPTS; attempt += 1) {
     const prompt = buildPrompt(topic, audience, tone, minWords, maxWords, wordsPerMinute, correction, revisionInstructions);
-    const response = await requestPlan(apiKey, model, prompt);
+    let response: Awaited<ReturnType<typeof requestPlan>>;
+    try {
+      response = await requestPlan(apiKey, model, prompt);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Gemini could not create a script.';
+      throw new GeminiPlanGenerationError(message, usageSnapshot(false));
+    }
     const value = response.plan;
-    if (response.usage.promptTokenCount === null || response.usage.candidatesTokenCount === null) {
-      hasCompleteUsage = false;
-    } else {
+    if (response.usage.promptTokenCount === null || response.usage.candidatesTokenCount === null) hasCompleteUsage = false;
+    if (response.usage.promptTokenCount !== null) {
       geminiInputTokens += response.usage.promptTokenCount;
+      hasAnyUsage = true;
+    }
+    if (response.usage.candidatesTokenCount !== null) {
       geminiOutputTokens += response.usage.candidatesTokenCount;
+      hasAnyUsage = true;
     }
 
     if (typeof value.title !== 'string' || typeof value.script !== 'string'
       || !Array.isArray(value.scenes) || value.scenes.length < 3 || !value.scenes.every(isScene)) {
-      throw new Error('Gemini returned a script in an unexpected format. Try again.');
+      throw new GeminiPlanGenerationError('Gemini returned a script in an unexpected format. Try again.', usageSnapshot());
     }
 
     const sceneScript = value.scenes.map((scene) => scene.narration.trim()).join(' ');
@@ -339,10 +364,11 @@ export async function createReelPlan(
     }
 
     if (attempt === MAX_PLAN_ATTEMPTS) {
-      throw new Error(
+      throw new GeminiPlanGenerationError(
         'Gemini produced ' + wordCount + ' spoken words after ' + MAX_PLAN_ATTEMPTS
         + ' drafts; the target is ' + minWords + ' to ' + maxWords
         + '. ElevenLabs was not called, so no voiceover credits were used.',
+        usageSnapshot(),
       );
     }
 
@@ -351,5 +377,5 @@ export async function createReelPlan(
       + ' spoken words while keeping the facts accurate and the narration concise.';
   }
 
-  throw new Error('Gemini could not create a script within the target duration range.');
+  throw new GeminiPlanGenerationError('Gemini could not create a script within the target duration range.', usageSnapshot());
 }

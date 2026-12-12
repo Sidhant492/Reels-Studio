@@ -9,6 +9,7 @@ type UsageReport = {
   periodDays: number;
   generations: number;
   promptRequests: number;
+  scriptPreviews: number;
   succeeded: number;
   failed: number;
   geminiTokens: number;
@@ -16,6 +17,7 @@ type UsageReport = {
   estimatedCost: number | null;
   costTrackedJobs: number;
   costTrackedPromptRequests: number;
+  costTrackedScriptPreviews: number;
   costEstimateStatus: 'empty' | 'complete' | 'partial' | 'unavailable';
   currency: string | null;
 };
@@ -145,10 +147,11 @@ export default function SettingsPage() {
             <div className="settings-card-heading"><div><span className="section-number">03</span><div><h2>Usage · last 30 days</h2><p>Workspace generation and prompt preparation usage.</p></div></div></div>
             {usage ? <>
               <div className="setting-summary"><span>Generations</span><strong>{usage.generations} <small>({usage.succeeded} completed · {usage.failed} failed)</small></strong></div>
-              <div className="setting-summary"><span>Prompt requests</span><strong>{usage.promptRequests.toLocaleString('en-IN')}</strong></div>
+              <div className="setting-summary"><span>Prompt refinements</span><strong>{usage.promptRequests.toLocaleString('en-IN')}</strong></div>
+              <div className="setting-summary"><span>Script previews</span><strong>{usage.scriptPreviews.toLocaleString('en-IN')}</strong></div>
               <div className="setting-summary"><span>Gemini tokens</span><strong>{usage.geminiTokens.toLocaleString('en-IN')}</strong></div>
               <div className="setting-summary"><span>ElevenLabs characters</span><strong>{usage.elevenlabsCharacters.toLocaleString('en-IN')}</strong></div>
-              <div className="setting-summary"><span>Estimated cost</span><strong>{usage.estimatedCost === null ? usage.costEstimateStatus === 'empty' ? 'No provider usage' : usage.costEstimateStatus === 'partial' ? `Incomplete · jobs ${usage.costTrackedJobs}/${usage.generations}, prompts ${usage.costTrackedPromptRequests}/${usage.promptRequests} tracked` : 'Rates not configured or usage incomplete' : `${usage.currency || 'USD'} ${usage.estimatedCost.toFixed(4)}`}</strong></div>
+              <div className="setting-summary"><span>Estimated cost</span><strong>{usage.estimatedCost === null ? usage.costEstimateStatus === 'empty' ? 'No provider usage' : usage.costEstimateStatus === 'partial' ? `Incomplete · jobs ${usage.costTrackedJobs}/${usage.generations}, prompt refinements ${usage.costTrackedPromptRequests}/${usage.promptRequests}, previews ${usage.costTrackedScriptPreviews}/${usage.scriptPreviews} tracked` : 'Rates not configured or usage incomplete' : `${usage.currency || 'USD'} ${usage.estimatedCost.toFixed(4)}`}</strong></div>
             </> : <p className="fixed-format-note">Usage report unavailable.</p>}
           </section>
         </aside>

@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { GeminiPromptRefinementError, refineReelPrompt } from '@/lib/gemini';
-import { recordPromptRefinementUsage } from '@/lib/reel-repository';
+import { recordGeminiUsageEvent } from '@/lib/reel-repository';
 import { createRequestId, logApiFailure } from '@/lib/observability';
 import { checkWorkspaceRateLimit, workspaceRateLimitResponse } from '@/lib/rate-limit';
 import { getWorkspaceAccess, hasTrustedRequestOrigin, workspaceAccessError } from '@/lib/workspace';
@@ -67,7 +67,7 @@ export async function POST(request: Request) {
       });
     } catch (error) {
       if (error instanceof GeminiPromptRefinementError) {
-        await recordPromptRefinementUsage({
+        await recordGeminiUsageEvent({
           workspaceId: access.context.workspace.id,
           requestId,
           model: process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite',
@@ -78,7 +78,7 @@ export async function POST(request: Request) {
       throw error;
     }
 
-    await recordPromptRefinementUsage({
+    await recordGeminiUsageEvent({
       workspaceId: access.context.workspace.id,
       requestId,
       model: process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite',
