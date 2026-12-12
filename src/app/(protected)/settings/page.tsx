@@ -37,6 +37,11 @@ export default function SettingsPage() {
   const [saving, setSaving] = useState(false);
   const [preferencesLoading, setPreferencesLoading] = useState(true);
   const [usage, setUsage] = useState<UsageReport | null>(null);
+  const [instagram, setInstagram] = useState<{ configured: boolean; connected: boolean; username: string | null; accountType: string | null; expiresAt: string | null } | null>(null);
+  const [instagramError, setInstagramError] = useState('');
+  const [instagramMessage, setInstagramMessage] = useState('');
+  const [instagramBusy, setInstagramBusy] = useState(false);
+  const [isWorkspaceOwner, setIsWorkspaceOwner] = useState(false);
 
   useEffect(() => {
     void (async () => {
@@ -63,6 +68,40 @@ export default function SettingsPage() {
     });
   }, []);
 
+  useEffect(() => {
+    setIsWorkspaceOwner(document.querySelector<HTMLElement>('.app-shell')?.dataset.role === 'owner');
+    const callbackStatus = new URLSearchParams(window.location.search).get('instagram');
+    if (callbackStatus === 'connected') setInstagramMessage('Instagram account connected. Approved Reels will publish automatically.');
+    else if (callbackStatus === 'cancelled') setInstagramMessage('Instagram connection was cancelled.');
+    else if (callbackStatus) setInstagramError(callbackStatus === 'error'
+      ? `Instagram connection failed. Use request ID ${new URLSearchParams(window.location.search).get('requestId') || 'unavailable'} when asking for help.`
+      : 'Instagram could not confirm the account connection. Start again from Settings.');
+
+    void fetch('/api/instagram/connection', { cache: 'no-store' })
+      .then(async (response) => {
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.message || 'Could not load Instagram connection status.');
+        setInstagram(data);
+      })
+      .catch((cause) => setInstagramError(cause instanceof Error ? cause.message : 'Could not load Instagram connection status.'));
+  }, []);
+
+  async function disconnectInstagramAccount() {
+    setInstagramBusy(true);
+    setInstagramError('');
+    setInstagramMessage('');
+    try {
+      const response = await fetch('/api/instagram/connection', { method: 'DELETE' });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.message || 'Could not disconnect Instagram.');
+      setInstagram((current) => current ? { ...current, connected: false, username: null, accountType: null, expiresAt: null } : current);
+      setInstagramMessage('Instagram account disconnected.');
+    } catch (cause) {
+      setInstagramError(cause instanceof Error ? cause.message : 'Could not disconnect Instagram.');
+    } finally {
+      setInstagramBusy(false);
+    }
+  }
   function update<K extends keyof UserPreferences>(key: K, value: UserPreferences[K]) {
     setPreferences((current) => ({ ...current, [key]: value }));
     setSaved(false);
@@ -156,6 +195,23 @@ export default function SettingsPage() {
           </section>
         </aside>
       </form>
+
+      <section className="settings-card instagram-settings-card">
+        <div className="settings-card-heading"><div><span className="section-number">04</span><div><h2>Instagram publishing</h2><p>Connect a professional account to publish approved Reels automatically.</p></div></div></div>
+        {instagram?.connected ? <>
+          <div className="setting-summary"><span>Connected account</span><strong>@{instagram.username || 'Instagram professional account'}</strong></div>
+          <div className="setting-summary"><span>Account type</span><strong>{instagram.accountType || 'Professional'}</strong></div>
+          <p className="fixed-format-note">Publishing begins after an owner or reviewer approves a Reel. Videos are sent from private R2 storage through a temporary signed URL.</p>
+          {isWorkspaceOwner && <button className="secondary-button" type="button" onClick={() => window.location.assign('/api/instagram/connect')} disabled={instagramBusy}>Reconnect Instagram</button>}
+          {isWorkspaceOwner && <button className="secondary-button" type="button" onClick={() => void disconnectInstagramAccount()} disabled={instagramBusy}>{instagramBusy ? 'Disconnecting…' : 'Disconnect Instagram'}</button>}
+        </> : <>
+          <p className="fixed-format-note">Use an Instagram Business or Creator account and connect through Meta Business Login. The Meta app must request Instagram basic access and content publishing permission.</p>
+          {isWorkspaceOwner && <button className="primary-button" type="button" onClick={() => window.location.assign('/api/instagram/connect')} disabled={!instagram?.configured}>{instagram?.configured ? 'Connect Instagram' : 'Meta app setup required'}</button>}
+          {!isWorkspaceOwner && <p className="fixed-format-note">Ask the workspace owner to connect Instagram.</p>}
+        </>}
+        {instagramMessage && <p className="saved-message" role="status">{instagramMessage}</p>}
+        {instagramError && <div className="error-box" role="alert">{instagramError}</div>}
+      </section>
 
       <footer className="page-footer">
         <span>Preferences apply to your account.</span>

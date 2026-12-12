@@ -78,6 +78,8 @@ export default function ProjectReviewPage() {
   const [reviewBusy, setReviewBusy] = useState(false);
   const [reviewError, setReviewError] = useState('');
   const [reviewMessage, setReviewMessage] = useState('');
+  const [instagramBusy, setInstagramBusy] = useState(false);
+  const [instagramError, setInstagramError] = useState('');
   const [revisionTopic, setRevisionTopic] = useState('');
   const [revisionBusy, setRevisionBusy] = useState(false);
   const [revisionCancelBusy, setRevisionCancelBusy] = useState(false);
@@ -146,6 +148,31 @@ export default function ProjectReviewPage() {
     void loadProject();
     return () => { cancelled = true; };
   }, [params.id]);
+
+  useEffect(() => {
+    const status = project?.instagramPublication?.status;
+    if (!project?.id || !['queued', 'processing', 'publishing'].includes(status || '')) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
+    async function refreshPublication() {
+      try {
+        const response = await fetch('/api/reels/' + encodeURIComponent(project!.id), { cache: 'no-store' });
+        const data = await response.json() as { reel?: SavedProject };
+        if (response.ok && data.reel && !cancelled) setProject(data.reel);
+      } catch {
+        // Keep polling through temporary request failures.
+      }
+      if (!cancelled) timer = setTimeout(() => void refreshPublication(), 8_000);
+    }
+
+    timer = setTimeout(() => void refreshPublication(), 8_000);
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, [project?.id, project?.instagramPublication?.status]);
+
 
   useEffect(() => {
     if (!revisionPending || !revisionJobId) return;
@@ -320,9 +347,10 @@ export default function ProjectReviewPage() {
       );
       const data = await response.json();
       if (!response.ok) throw new Error(data.message || 'Could not save the review.');
-      setProject({ ...project, status: data.reelStatus, review: data.review });
+      setProject({ ...project, status: data.reelStatus, review: data.review, instagramPublication: data.instagramPublication || project.instagramPublication });
       setReviewComment('');
-      setReviewMessage(decision === 'approve' ? 'Approval saved.' : 'Change request saved.');
+      const publishStatus = data.instagramStatus as string | null;
+      setReviewMessage(decision !== 'approve' ? 'Change request saved.' : publishStatus === 'not_connected' ? 'Approved. Connect Instagram in Settings to publish this Reel.' : publishStatus === 'media_unavailable' ? 'Approved. Add compatible R2 video storage before publishing this Reel to Instagram.' : publishStatus === 'dispatch_failed' ? 'Approved. Instagram could not be queued; retry publishing below.' : data.instagramPublication?.status === 'published' ? 'Approved and published to Instagram.' : 'Approved. Publishing to Instagram has started.');
     } catch (cause) {
       setReviewError(cause instanceof Error ? cause.message : 'Could not save the review.');
     } finally {
@@ -330,6 +358,25 @@ export default function ProjectReviewPage() {
     }
   }
 
+  async function publishApprovedReel() {
+    if (!project?.revisionId || !project.id || instagramBusy) return;
+    setInstagramBusy(true);
+    setInstagramError('');
+    try {
+      const response = await fetch('/api/instagram/publications', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ reelId: project.id, revisionId: project.revisionId }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.message || data.error || 'Could not publish this Reel.');
+      setProject({ ...project, instagramPublication: data.publication || project.instagramPublication });
+    } catch (cause) {
+      setInstagramError(cause instanceof Error ? cause.message : 'Could not publish this Reel.');
+    } finally {
+      setInstagramBusy(false);
+    }
+  }
   async function cancelRevision() {
     if (!revisionJobId || revisionCancelBusy) return;
     setRevisionCancelBusy(true);
@@ -350,7 +397,10 @@ export default function ProjectReviewPage() {
   }
 
   async function deleteProject() {
-    if (!project || deleteBusy || !window.confirm(`Permanently delete “${project.title}” and its revisions and media?`)) return;
+    const publishedNote = project?.instagramPublication?.status === 'published'
+      ? ' The post will remain on Instagram.'
+      : '';
+    if (!project || deleteBusy || !window.confirm(`Permanently delete “${project.title}” and its revisions and media?${publishedNote}`)) return;
     setDeleteBusy(true);
     setDeleteError('');
     try {
@@ -666,6 +716,26 @@ export default function ProjectReviewPage() {
                   </div>
                   {revisionMessage && <p className="review-success" role="status">{revisionMessage}</p>}
                   {revisionError && <p className="auth-error" role="alert">{revisionError}</p>}
+                </div>
+              )}
+              {reviewStatus === 'approved' && project.status === 'ready' && (
+                <div className="instagram-publication-panel">
+                  <strong>Instagram publishing</strong>
+                  {project.instagramPublication?.status === 'published' ? <p className="review-success">Published{project.instagramPublication.publishedAt ? ` on ${formattedDate(project.instagramPublication.publishedAt)}` : ''}{project.instagramPublication.permalink ? <> · <a href={project.instagramPublication.permalink} target="_blank" rel="noreferrer">View Reel</a></> : ''}</p>
+                    : project.instagramPublication?.status === 'uncertain' ? <p className="auth-error">{project.instagramPublication.errorMessage || 'Instagram may have accepted the post. Check the account before retrying.'}</p>
+                    : project.instagramPublication?.status === 'failed' ? <>
+                      <p className="auth-error">{project.instagramPublication.errorMessage || 'Instagram publishing failed.'}</p>
+                      {canGenerateRevision && <button className="secondary-button" type="button" onClick={() => void publishApprovedReel()} disabled={instagramBusy}>{instagramBusy ? 'Queueing…' : 'Retry Instagram publishing'}</button>}
+                    </>
+                    : project.instagramPublication ? <p className="review-helper">Publishing is in progress. This panel updates when Instagram confirms the Reel.</p>
+                    : <>
+                      <p className="review-helper">Approved Reels publish automatically when Instagram is connected. You can also publish this approved revision now.</p>
+                      <div className="review-actions">
+                        {canGenerateRevision && <button className="primary-button" type="button" onClick={() => void publishApprovedReel()} disabled={instagramBusy}>{instagramBusy ? 'Queueing…' : 'Publish to Instagram'}</button>}
+                        <Link className="secondary-button link-button" href="/settings">Instagram settings</Link>
+                      </div>
+                    </>}
+                  {instagramError && <p className="auth-error" role="alert">{instagramError}</p>}
                 </div>
               )}
               {reviewMessage && <p className="review-success" role="status">{reviewMessage}</p>}

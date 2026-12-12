@@ -6,14 +6,14 @@
 
 ## 1. Purpose and scope
 
-ReelStudio turns a topic or teaching note into a short, narrated educational Reel that a small team can review and publish manually.
+ReelStudio turns a topic or teaching note into a short, narrated educational Reel that a small team reviews before Instagram publication.
 
 ### Working assumptions
 
 - Initial users are the owner and 2–3 approved teammates. This is an internal tool, not a public SaaS launch.
 - The target audience is Indian school and early-college students.
 - A finished Reel is 60–90 seconds, portrait 9:16, 1080 × 1920, MP4/H.264 with AAC audio. A separate MP3 is retained for review.
-- Voice selection uses synthetic, API-eligible voices. Voice cloning and automatic social publishing are out of scope for the first deployed version.
+- Voice selection uses synthetic, API-eligible voices. Instagram Business Login connects a team-owned professional account; publishing begins only after a teammate approves the revision.
 - Every generated Reel is reviewed by a teammate before it is published.
 
 ## 2. Current prototype
@@ -70,7 +70,7 @@ flowchart LR
 5. **Check duration:** use actual audio timing as the final source of truth. If it is outside 60–90 seconds, preserve the audio and report its measured duration; do not automatically call ElevenLabs again. Do not start Remotion with an out-of-range file.
 6. **Render:** create an ephemeral sandbox, render the approved composition with the saved inputs, and verify the MP4 exists and has the expected aspect ratio, dimensions, codec, and duration.
 7. **Store and complete:** upload artifacts to R2, insert media metadata in MongoDB, then mark the job and Reel revision complete.
-8. **Review:** the UI shows the MP4, audio, script, scene list, duration, and generation status. A reviewer can approve or request a new revision. Publication remains manual.
+8. **Review:** the UI shows the MP4, audio, script, scene list, duration, and generation status. An owner or reviewer can approve or request a new revision. Approval queues the current Reel revision to the connected Instagram professional account through a separate durable Inngest workflow.
 
 Each stage should persist its result before the next stage starts. Retrying a render must not repeat Gemini or TTS work.
 
@@ -123,7 +123,7 @@ Terminal alternatives are failed and cancelled. A job also stores the current st
 
 1. **Internal MVP:** invite-only auth, one workspace, persistent jobs/revisions/assets, Inngest workflow, private R2, remote Remotion rendering, status and review UI. The first pieces are implemented locally; R2 and remote rendering are still required before production hosting.
 2. **Review improvements:** edit script or one scene, regenerate only the affected stages, compare revisions, and retain an approval state.
-3. **Publishing and broader product:** source citations for educational claims, social publishing, multiple workspaces, account-level voice connections, retention controls, and billing only after the internal workflow is reliable.
+3. **Broader product:** source citations for educational claims, multiple workspaces, account-level voice connections, retention controls, and billing only after the internal workflow is reliable. Instagram publishing is implemented for one workspace account.
 
 ## 10. Open decisions
 

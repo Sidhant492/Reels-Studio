@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { readFile, rm, stat, unlink } from 'node:fs/promises';
 import { ObjectId } from 'mongodb';
 import { getMongoDb } from './mongodb';
+import { getWorkspaceInstagramPublication } from './instagram';
 import type { ReelPlan, TimedScene } from './types';
 import { getGenerationArtifactDirectory, getPrivateMediaPath } from './media-storage';
 import { deleteGenerationArtifacts, hasR2StorageConfigured, removePrivateMediaObject, uploadPrivateMedia } from './r2-storage';
@@ -1877,8 +1878,12 @@ export async function getWorkspaceReel(workspaceIdValue: string, reelIdValue: st
       .limit(1)
       .next(),
   ]);
+  const instagramPublication = reel.currentRevisionId
+    ? await getWorkspaceInstagramPublication(workspaceIdValue, reelIdValue, String(reel.currentRevisionId))
+    : null;
   return {
     ...serializeReel(reel, revision, assets, job),
+    instagramPublication,
     latestChangeRequest: typeof latestChangeRequest?.review?.comment === 'string'
       ? latestChangeRequest.review.comment
       : null,
@@ -1895,16 +1900,24 @@ export async function deleteWorkspaceReel(workspaceIdValue: string, reelIdValue:
   let reel = await reels.findOne({ _id: reelId, workspaceId });
   if (!reel) return { status: 'not_found' as const };
   if (reel.status === 'generating') return { status: 'generation_active' as const };
+  if (reel.instagramPublishingRevisionId) return { status: 'publication_active' as const };
+  const activePublication = await db.collection('instagram_publications').findOne({
+    workspaceId,
+    reelId,
+    status: { $in: ['processing', 'publishing'] },
+  });
+  if (activePublication) return { status: 'publication_active' as const };
 
   if (reel.status !== 'deleting') {
     const marked = await reels.updateOne(
-      { _id: reelId, workspaceId, status: reel.status },
+      { _id: reelId, workspaceId, status: reel.status, instagramPublishingRevisionId: { $exists: false } },
       { $set: { status: 'deleting', deleteStartedAt: new Date() } },
     );
     if (!marked.matchedCount) {
       reel = await reels.findOne({ _id: reelId, workspaceId });
       if (!reel) return { status: 'not_found' as const };
       if (reel.status === 'generating') return { status: 'generation_active' as const };
+      if (reel.instagramPublishingRevisionId) return { status: 'publication_active' as const };
       if (reel.status !== 'deleting') return { status: 'retry' as const };
     }
   }
@@ -1965,6 +1978,7 @@ export async function deleteWorkspaceReel(workspaceIdValue: string, reelIdValue:
   }));
 
   await db.collection('media_assets').deleteMany({ workspaceId, reelId });
+  await db.collection('instagram_publications').deleteMany({ workspaceId, reelId });
   await db.collection('reel_revisions').deleteMany({ workspaceId, reelId });
   await db.collection('generation_jobs').deleteMany({ workspaceId, reelId });
   await reels.deleteOne({ _id: reelId, workspaceId, status: 'deleting' });

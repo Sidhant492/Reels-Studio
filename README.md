@@ -38,6 +38,14 @@ Local development explicitly uses Inngest Dev Server mode. The app returns `202 
 - To show estimated USD costs, configure `GEMINI_INPUT_USD_PER_MILLION_TOKENS`, `GEMINI_OUTPUT_USD_PER_MILLION_TOKENS`, and `ELEVENLABS_USD_PER_1000_CHARACTERS` using the rates for your provider accounts. Estimates include prompt refinement and script preview calls and remain hidden if any generation or Gemini request in the period lacks complete usage data.
 - Owner and editor members can delete completed Reels from the review page. Deletion removes scripts, revisions, jobs, and private media; active generation must be cancelled first. A usage-only record remains for workspace accounting. Automatic Reel and media expiry is not configured until the team chooses a retention period.
 
+## Instagram publishing
+
+The workspace owner can connect one Instagram Business or Creator account from Settings. Configure `INSTAGRAM_APP_ID` and `INSTAGRAM_APP_SECRET` from Meta Business Login, then register `https://<your-app-host>/api/instagram/callback` as an exact OAuth redirect URI in the Meta app. `INSTAGRAM_REDIRECT_URI` can override the default `${BETTER_AUTH_URL}/api/instagram/callback`. Request `instagram_business_basic` and `instagram_business_content_publish`; use Standard Access for accounts managed by your team, and complete Meta App Review/Advanced Access before serving other accounts.
+
+Set `INSTAGRAM_GRAPH_API_VERSION` to the currently supported Meta version. Instagram access tokens are encrypted in MongoDB with `INSTAGRAM_TOKEN_ENCRYPTION_KEY`, or with `BETTER_AUTH_SECRET` when the dedicated key is blank. Keep the chosen secret stable; changing it requires reconnecting Instagram. The OAuth callback is state- and owner-bound. Tokens are refreshed server-side before they approach expiry.
+
+When a reviewer or owner approves a Reel, ReelStudio queues the current revision for publishing. The caption defaults to the Reel title, and the container includes Meta's AI-generated disclosure. Meta fetches the MP4 from a 24-hour R2 signed URL; keep the R2 bucket private and ensure the signed URL is reachable from the public internet. Local `.data` media cannot be published by Meta. Publication state is saved per revision, and an ambiguous publish response is marked uncertain so retry does not create a duplicate post. Video processing is polled at one-minute intervals for up to five minutes.
+
 ## Useful commands
 
 - `npm run dev` — run the Next.js app.

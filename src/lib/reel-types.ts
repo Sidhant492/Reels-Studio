@@ -37,6 +37,14 @@ export type SavedRevisionReview = {
   comment: string | null;
 };
 
+export type SavedInstagramPublication = {
+  status: 'queued' | 'processing' | 'publishing' | 'published' | 'failed' | 'uncertain';
+  caption: string;
+  instagramMediaId: string | null;
+  publishedAt: string | null;
+  permalink: string | null;
+  errorMessage: string | null;
+};
 export type SavedProject = {
   id: string;
   title: string;
@@ -56,6 +64,7 @@ export type SavedProject = {
   mediaAssets?: SavedMediaAsset[];
   review?: SavedRevisionReview | null;
   latestChangeRequest?: string | null;
+  instagramPublication?: SavedInstagramPublication | null;
 };
 
 export const DEFAULT_PREFERENCES: UserPreferences = {

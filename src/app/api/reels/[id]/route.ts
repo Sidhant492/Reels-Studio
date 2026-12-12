@@ -46,6 +46,9 @@ export async function DELETE(request: Request, context: RouteContext) {
     if (result.status === 'generation_active') {
       return NextResponse.json({ error: 'GENERATION_ACTIVE', message: 'Cancel or finish this generation before deleting the Reel.', requestId }, { status: 409 });
     }
+    if (result.status === 'publication_active') {
+      return NextResponse.json({ error: 'PUBLICATION_ACTIVE', message: 'Wait for Instagram publishing to finish before deleting this Reel.', requestId }, { status: 409 });
+    }
     if (result.status === 'retry') {
       return NextResponse.json({ error: 'DELETE_CONFLICT', message: 'The Reel changed while deletion started. Retry the delete action.', requestId }, { status: 409 });
     }

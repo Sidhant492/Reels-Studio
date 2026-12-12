@@ -3,7 +3,7 @@
 **Status:** Draft v0.1  
 **Date:** 2026-12-05  
 **Database:** MongoDB Atlas  
-**Media store:** Private local storage in the current prototype; private Cloudflare R2 is the target
+**Media store:** Private Cloudflare R2 in hosted deployments; local `.data` for development
 
 ## 1. Design goals
 
@@ -258,6 +258,13 @@ workspaces/{workspaceId}/reels/{reelId}/revisions/{revisionId}/{generationJobId}
 
 Do not put user email addresses or prompts in object keys. Issue short-lived signed URLs only after an authorization check.
 
+### instagram_connections
+
+One workspace connection for its Instagram professional account. Store the Instagram user ID and non-secret profile details, plus the access token encrypted with AES-256-GCM. Keep the app secret in environment configuration. The OAuth state is signed, time-limited, cookie-bound, and scoped to the workspace owner.
+
+### instagram_publications
+
+One record per approved Reel revision, enforced by a unique `(workspaceId, revisionId)` index. Store the caption, private R2 object key, Meta container ID, published media ID/permalink, status, timestamps, and sanitized error. States are `queued`, `processing`, `publishing`, `published`, `failed`, and `uncertain`. Never store plaintext access tokens or signed URLs. Mark a publish attempt uncertain if the provider may have accepted it but the response was lost; do not automatically retry an ambiguous publication.
 ### outbox_events
 
 Recommended for reliable event delivery between MongoDB and Inngest. Create the job and an outbox event in the same MongoDB transaction. A dispatcher sends pending events and marks them delivered; retries use a stable event ID.
@@ -308,6 +315,8 @@ Every product query must include workspaceId in addition to the document ID. Do 
 | reel_revisions | Unique (reelId, version); (workspaceId, reelId, createdAt descending) |
 | generation_jobs | Unique (workspaceId, idempotencyKey); (workspaceId, status, createdAt); (reelId, createdAt descending) |
 | media_assets | (workspaceId, reelId, revisionId); unique (generationJobId, kind) where only one asset of that kind is expected |
+| instagram_connections | Unique (workspaceId) |
+| instagram_publications | Unique (workspaceId, revisionId); (workspaceId, reelId, createdAt descending) |
 | outbox_events | Unique eventKey; (status, nextAttemptAt) |
 
 MongoDB Atlas supports transactions for future atomic outbox/job flows. The current prototype uses compensating cleanup around related writes and does not yet create outbox events. Never call Gemini, ElevenLabs, Inngest, R2, or Remotion inside a transaction.
@@ -324,7 +333,9 @@ The API uses the collections above as follows:
 | Read a Reel | Read reels, the current reel_revisions snapshot, and media_assets within the caller’s workspace |
 | Review a revision | Update review metadata on the revision and the Reel status |
 | List voices | Synchronize environment-configured profiles and read enabled, approved voice_profiles; do not query ElevenLabs |
-| Get a media link | Read media_assets, check workspace access, and stream local media (R2 signed URLs are future work) |
+| Get a media link | Read media_assets, check workspace access, and stream local media or sign an R2 URL |
+| Connect Instagram | Store one encrypted Instagram professional-account token per workspace |
+| Publish approved revision | Insert/claim instagram_publications, create and poll a Meta media container, then record the published media ID |
 
 A generation request uses a workspace-scoped idempotency key. A repeated request returns the original job and dispatches the same stable Inngest event ID, while a database claim prevents a duplicate workflow from claiming the job twice. Whole-workflow automatic retries are disabled so an uncertain provider outcome does not automatically repeat a paid ElevenLabs request. There is no transactional outbox yet; a saved but undispatched job can be safely re-dispatched by retrying its request.
 

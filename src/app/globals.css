@@ -781,3 +781,8 @@ button, a, select { -webkit-tap-highlight-color: transparent; }
   .script-preview-actions { align-items: flex-start; flex-direction: column; }
   .script-preview-actions .secondary-button { align-self: flex-end; }
 }
+
+.instagram-publication-panel { margin-top: 18px; padding: 15px; border: 1px solid #e2e2e7; border-radius: 12px; background: #fafafa; }
+.instagram-publication-panel > strong { font-size: 12px; }
+.instagram-publication-panel p { margin: 8px 0 0; }
+.instagram-publication-panel a { color: #2459a6; text-decoration: underline; }

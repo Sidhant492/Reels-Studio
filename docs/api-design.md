@@ -298,7 +298,7 @@ All reads and writes include workspaceId. Inngest events carry record IDs, not A
 
 ## 10. Deferred endpoints
 
-Source-search/citation endpoints, Instagram publishing, billing, and public sign-up are deferred until the internal generation and review workflow is stable.
+Source-search/citation endpoints, billing, and public sign-up are deferred. Instagram publishing is implemented for the connected workspace account and only starts after revision approval.
 
 ## References
 
@@ -328,6 +328,11 @@ These endpoints are the current internal prototype surface. The versioned voice 
 | DELETE `/api/reels/:reelId` | Delete a Reel’s scripts, revisions, jobs, and media while retaining minimal usage accounting |
 | GET, PUT `/api/preferences` | Read or save account-scoped audience, tone, and approved default voice |
 | GET `/api/usage?periodDays=30` | Read workspace provider usage and configured cost estimates |
+| GET `/api/instagram/connect` | Start owner-only Instagram Business Login OAuth |
+| GET `/api/instagram/callback` | Verify OAuth state, exchange/refresh tokens, and save encrypted workspace connection |
+| GET `/api/instagram/connection` | Return connected account metadata without exposing its token |
+| DELETE `/api/instagram/connection` | Remove the workspace Instagram connection |
+| POST `/api/instagram/publications` | Queue an already-approved Reel revision, or retry a failed publish |
 | GET `/api/v1/voices` | Return enabled, approved environment-configured workspace voices without provider requests |
 | GET, POST `/api/v1/reels` | List paginated workspace Reels or create an ungenerated 9:16 draft |
 | GET, PATCH `/api/v1/reels/:reelId` | Read a Reel with revision summaries or edit an unrevised draft |

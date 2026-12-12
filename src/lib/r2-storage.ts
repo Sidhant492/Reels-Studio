@@ -238,10 +238,13 @@ export async function downloadPrivateMediaObject(objectKey: string, destinationP
   await pipeline(response.Body as NodeJS.ReadableStream, createWriteStream(destinationPath));
 }
 
-export async function createPrivateMediaUrl(objectKey: string) {
+export async function createPrivateMediaUrl(objectKey: string, expiresInSeconds = MEDIA_URL_TTL_SECONDS) {
   const config = getR2Config();
   if (!config || !/^generated\/[0-9a-f-]{36}\.(mp3|mp4)$/i.test(objectKey)) {
     throw new Error('Private R2 storage is not configured for this media asset.');
+  }
+  if (!Number.isInteger(expiresInSeconds) || expiresInSeconds < 1 || expiresInSeconds > 7 * 24 * 60 * 60) {
+    throw new Error('Private media URL expiry must be between 1 second and 7 days.');
   }
   const [{ GetObjectCommand }, { getSignedUrl }, s3] = await Promise.all([
     import('@aws-sdk/client-s3'),
@@ -251,7 +254,7 @@ export async function createPrivateMediaUrl(objectKey: string) {
   const url = await getSignedUrl(
     s3,
     new GetObjectCommand({ Bucket: config.bucketName, Key: objectKey }),
-    { expiresIn: MEDIA_URL_TTL_SECONDS },
+    { expiresIn: expiresInSeconds },
   );
-  return { url, expiresAt: new Date(Date.now() + MEDIA_URL_TTL_SECONDS * 1000).toISOString() };
+  return { url, expiresAt: new Date(Date.now() + expiresInSeconds * 1000).toISOString() };
 }
