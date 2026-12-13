@@ -260,7 +260,7 @@ Do not put user email addresses or prompts in object keys. Issue short-lived sig
 
 ### instagram_connections
 
-One workspace connection for its Instagram professional account. Store the Instagram user ID and non-secret profile details, plus the access token encrypted with AES-256-GCM. Keep the app secret in environment configuration. The OAuth state is signed, time-limited, cookie-bound, and scoped to the workspace owner.
+One workspace connection for its Instagram professional account. Store the Instagram user ID, client business ID, Unified Login configuration ID, login-flow marker, and non-secret profile details, plus the Business Integration System User access token encrypted with AES-256-GCM. Keep the app secret in environment configuration. The OAuth state is signed, time-limited, cookie-bound, and scoped to the workspace owner. Legacy Instagram Login connections are retained but require reconnection before workers use them.
 
 ### instagram_publications
 

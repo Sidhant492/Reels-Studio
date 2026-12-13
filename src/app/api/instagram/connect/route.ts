@@ -16,7 +16,7 @@ export async function GET(request: Request) {
   if (!isInstagramAppConfigured()) {
     return NextResponse.json({
       error: 'INSTAGRAM_NOT_CONFIGURED',
-      message: 'Set INSTAGRAM_APP_ID and INSTAGRAM_APP_SECRET, then add the callback URL to your Meta app.',
+      message: 'Configure the Meta app ID and secret, Unified Login config ID, and an exact HTTPS callback URL.',
       requestId,
     }, { status: 503 });
   }

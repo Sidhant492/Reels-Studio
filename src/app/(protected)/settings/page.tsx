@@ -37,7 +37,7 @@ export default function SettingsPage() {
   const [saving, setSaving] = useState(false);
   const [preferencesLoading, setPreferencesLoading] = useState(true);
   const [usage, setUsage] = useState<UsageReport | null>(null);
-  const [instagram, setInstagram] = useState<{ configured: boolean; connected: boolean; username: string | null; accountType: string | null; expiresAt: string | null } | null>(null);
+  const [instagram, setInstagram] = useState<{ configured: boolean; connected: boolean; needsReconnect?: boolean; username: string | null; accountType: string | null; expiresAt: string | null } | null>(null);
   const [instagramError, setInstagramError] = useState('');
   const [instagramMessage, setInstagramMessage] = useState('');
   const [instagramBusy, setInstagramBusy] = useState(false);
@@ -94,7 +94,7 @@ export default function SettingsPage() {
       const response = await fetch('/api/instagram/connection', { method: 'DELETE' });
       const data = await response.json();
       if (!response.ok) throw new Error(data.message || 'Could not disconnect Instagram.');
-      setInstagram((current) => current ? { ...current, connected: false, username: null, accountType: null, expiresAt: null } : current);
+      setInstagram((current) => current ? { ...current, connected: false, needsReconnect: false, username: null, accountType: null, expiresAt: null } : current);
       setInstagramMessage('Instagram account disconnected.');
     } catch (cause) {
       setInstagramError(cause instanceof Error ? cause.message : 'Could not disconnect Instagram.');
@@ -205,7 +205,8 @@ export default function SettingsPage() {
           {isWorkspaceOwner && <button className="secondary-button" type="button" onClick={() => window.location.assign('/api/instagram/connect')} disabled={instagramBusy}>Reconnect Instagram</button>}
           {isWorkspaceOwner && <button className="secondary-button" type="button" onClick={() => void disconnectInstagramAccount()} disabled={instagramBusy}>{instagramBusy ? 'Disconnecting…' : 'Disconnect Instagram'}</button>}
         </> : <>
-          <p className="fixed-format-note">Use an Instagram Business or Creator account and connect through Meta Business Login. The Meta app must request Instagram basic access and content publishing permission.</p>
+          <p className="fixed-format-note">Use an Instagram Business or Creator account and connect through Meta Unified Login. The app needs a Business Login for Business configuration with Instagram basic access and content publishing permission.</p>
+          {instagram?.needsReconnect && <p className="fixed-format-note">The saved Instagram connection uses an older login flow. Reconnect it with the current Meta setup before publishing.</p>}
           {isWorkspaceOwner && <button className="primary-button" type="button" onClick={() => window.location.assign('/api/instagram/connect')} disabled={!instagram?.configured}>{instagram?.configured ? 'Connect Instagram' : 'Meta app setup required'}</button>}
           {!isWorkspaceOwner && <p className="fixed-format-note">Ask the workspace owner to connect Instagram.</p>}
         </>}

@@ -13,7 +13,7 @@ ReelStudio turns a topic or teaching note into a short, narrated educational Ree
 - Initial users are the owner and 2–3 approved teammates. This is an internal tool, not a public SaaS launch.
 - The target audience is Indian school and early-college students.
 - A finished Reel is 60–90 seconds, portrait 9:16, 1080 × 1920, MP4/H.264 with AAC audio. A separate MP3 is retained for review.
-- Voice selection uses synthetic, API-eligible voices. Instagram Business Login connects a team-owned professional account; publishing begins only after a teammate approves the revision.
+- Voice selection uses synthetic, API-eligible voices. Instagram API with Unified Login connects a team-owned professional account; publishing begins only after a teammate approves the revision.
 - Every generated Reel is reviewed by a teammate before it is published.
 
 ## 2. Current prototype

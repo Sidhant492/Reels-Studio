@@ -3,9 +3,8 @@ import { ObjectId } from 'mongodb';
 import { getMongoDb } from './mongodb';
 import { createPrivateMediaUrl } from './r2-storage';
 
-const INSTAGRAM_LOGIN_URL = 'https://www.instagram.com/oauth/authorize';
-const INSTAGRAM_TOKEN_URL = 'https://api.instagram.com/oauth/access_token';
-const INSTAGRAM_GRAPH_URL = 'https://graph.instagram.com';
+const UNIFIED_LOGIN_URL = 'https://www.facebook.com/dialog/oauth';
+const META_GRAPH_URL = 'https://graph.facebook.com';
 const CONTAINER_URL_TTL_SECONDS = 24 * 60 * 60;
 
 export type InstagramPublicationStatus = 'queued' | 'processing' | 'publishing' | 'published' | 'failed' | 'uncertain';
@@ -51,17 +50,23 @@ async function ensureInstagramIndexes() {
 function appConfig() {
   const appId = process.env.INSTAGRAM_APP_ID?.trim() || '';
   const appSecret = process.env.INSTAGRAM_APP_SECRET?.trim() || '';
+  const configId = process.env.INSTAGRAM_CONFIG_ID?.trim() || '';
   const configuredRedirect = process.env.INSTAGRAM_REDIRECT_URI?.trim() || '';
   const appUrl = process.env.BETTER_AUTH_URL?.trim() || '';
   const redirectUri = configuredRedirect || (appUrl ? new URL('/api/instagram/callback', appUrl).toString() : '');
   const versionValue = process.env.INSTAGRAM_GRAPH_API_VERSION?.trim() || 'v27.0';
   const apiVersion = /^v\d+\.\d+$/.test(versionValue) ? versionValue : 'v27.0';
-  return { appId, appSecret, redirectUri, apiVersion };
+  return { appId, appSecret, configId, redirectUri, apiVersion };
 }
 
 export function isInstagramAppConfigured() {
   const config = appConfig();
-  return Boolean(config.appId && config.appSecret && config.redirectUri);
+  try {
+    return Boolean(config.appId && config.appSecret && config.configId
+      && config.redirectUri && new URL(config.redirectUri).protocol === 'https:');
+  } catch {
+    return false;
+  }
 }
 
 function stateSigningKey() {
@@ -123,14 +128,15 @@ export function verifyInstagramOAuthState(value: string) {
 
 export function createInstagramAuthorizationUrl(state: string) {
   const config = appConfig();
-  if (!config.appId || !config.redirectUri) throw new Error('Instagram app configuration is incomplete.');
-  const url = new URL(INSTAGRAM_LOGIN_URL);
+  if (!config.appId || !config.configId || !config.redirectUri) throw new Error('Instagram Unified Login configuration is incomplete.');
+  const url = new URL(UNIFIED_LOGIN_URL);
   url.searchParams.set('client_id', config.appId);
+  url.searchParams.set('config_id', config.configId);
   url.searchParams.set('redirect_uri', config.redirectUri);
   url.searchParams.set('response_type', 'code');
-  url.searchParams.set('scope', 'instagram_business_basic,instagram_business_content_publish');
   url.searchParams.set('state', state);
-  url.searchParams.set('enable_fb_login', 'false');
+  url.searchParams.set('display', 'popup');
+  url.searchParams.set('prompt', 'login');
   return url;
 }
 
@@ -150,55 +156,54 @@ async function requestJson(url: URL, init: RequestInit = {}) {
   return payload as Record<string, any>;
 }
 
-function normalizeTokenResponse(payload: Record<string, any>) {
+function normalizeSystemUserToken(payload: Record<string, any>) {
   const candidate = Array.isArray(payload.data) ? payload.data[0] as Record<string, any> | undefined : payload;
   const accessToken = candidate?.access_token;
   const expiresIn = Number(candidate?.expires_in);
-  if (typeof accessToken !== 'string' || !accessToken || !Number.isFinite(expiresIn) || expiresIn <= 0) {
+  if (typeof accessToken !== 'string' || !accessToken) {
     throw new Error('Instagram returned an incomplete access token response.');
   }
-  return { accessToken, expiresIn, userId: typeof candidate.user_id === 'string' ? candidate.user_id : '' };
+  return {
+    accessToken,
+    expiresAt: Number.isFinite(expiresIn) && expiresIn > 0 ? new Date(Date.now() + expiresIn * 1000) : null,
+  };
 }
 
 async function exchangeAuthorizationCode(code: string) {
   const config = appConfig();
-  if (!config.appId || !config.appSecret || !config.redirectUri) throw new Error('Instagram app configuration is incomplete.');
-  const form = new FormData();
-  form.set('client_id', config.appId);
-  form.set('client_secret', config.appSecret);
-  form.set('grant_type', 'authorization_code');
-  form.set('redirect_uri', config.redirectUri);
-  form.set('code', code);
-  const shortPayload = await requestJson(new URL(INSTAGRAM_TOKEN_URL), { method: 'POST', body: form });
-  const shortUser = Array.isArray(shortPayload.data) ? shortPayload.data[0] as Record<string, any> | undefined : shortPayload;
-  if (typeof shortUser?.access_token !== 'string' || !shortUser.access_token) throw new Error('Instagram returned an incomplete authorization token response.');
-  const shortLivedToken = shortUser.access_token as string;
-  const longUrl = new URL('/access_token', INSTAGRAM_GRAPH_URL);
-  longUrl.searchParams.set('grant_type', 'ig_exchange_token');
-  longUrl.searchParams.set('client_secret', config.appSecret);
-  longUrl.searchParams.set('access_token', shortLivedToken);
-  const longLived = normalizeTokenResponse(await requestJson(longUrl));
-  return {
-    accessToken: longLived.accessToken,
-    expiresAt: new Date(Date.now() + longLived.expiresIn * 1000),
-    userId: typeof shortUser.user_id === 'string' ? shortUser.user_id : '',
-  };
+  if (!config.appId || !config.appSecret) throw new Error('Meta app configuration is incomplete.');
+  const url = new URL(`/${config.apiVersion}/oauth/access_token`, META_GRAPH_URL);
+  url.searchParams.set('client_id', config.appId);
+  url.searchParams.set('client_secret', config.appSecret);
+  url.searchParams.set('code', code);
+  return normalizeSystemUserToken(await requestJson(url));
 }
 
-async function getInstagramProfile(accessToken: string, version: string) {
-  const url = new URL(`/${version}/me`, INSTAGRAM_GRAPH_URL);
-  url.searchParams.set('fields', 'user_id,username,account_type');
-  url.searchParams.set('access_token', accessToken);
-  const payload = await requestJson(url);
-  const profile = Array.isArray(payload.data) ? payload.data[0] : payload;
-  const userId = typeof profile?.user_id === 'string' ? profile.user_id : typeof profile?.id === 'string' ? profile.id : '';
-  if (!userId) throw new Error('Instagram did not return a professional account ID.');
-  const accountType = typeof profile.account_type === 'string' ? profile.account_type : '';
-  if (!['Business', 'Media_Creator'].includes(accountType)) throw new Error('Connect an Instagram Business or Creator account.');
+async function getUnifiedInstagramAccount(accessToken: string, version: string) {
+  const headers = { authorization: `Bearer ${accessToken}` };
+  const businessUrl = new URL(`/${version}/me`, META_GRAPH_URL);
+  businessUrl.searchParams.set('fields', 'client_business_id');
+  const accountsUrl = new URL(`/${version}/me/assigned_instagram_accounts`, META_GRAPH_URL);
+  accountsUrl.searchParams.set('fields', 'id,username');
+  const [business, accounts] = await Promise.all([
+    requestJson(businessUrl, { headers }),
+    requestJson(accountsUrl, { headers }),
+  ]);
+  const instagramAccounts = Array.isArray(accounts.data) ? accounts.data : [];
+  if (instagramAccounts.length !== 1) {
+    throw new Error(instagramAccounts.length
+      ? 'Share exactly one Instagram account with ReelStudio in the Meta login configuration.'
+      : 'The Meta login did not share an Instagram professional account with ReelStudio.');
+  }
+  const account = instagramAccounts[0] as Record<string, any>;
+  const userId = typeof account.id === 'string' ? account.id : '';
+  const businessId = typeof business.client_business_id === 'string' ? business.client_business_id : '';
+  if (!userId || !businessId) throw new Error('Meta did not return the connected business and Instagram account IDs.');
   return {
     userId,
-    username: typeof profile.username === 'string' ? profile.username : '',
-    accountType,
+    username: typeof account.username === 'string' ? account.username : '',
+    accountType: 'Professional',
+    businessId,
   };
 }
 
@@ -206,8 +211,7 @@ export async function saveInstagramConnection(input: { workspaceId: string; user
   await ensureInstagramIndexes();
   const config = appConfig();
   const token = await exchangeAuthorizationCode(input.code);
-  const profile = await getInstagramProfile(token.accessToken, config.apiVersion);
-  if (token.userId && token.userId !== profile.userId) throw new Error('Instagram account identity did not match the authorization response.');
+  const profile = await getUnifiedInstagramAccount(token.accessToken, config.apiVersion);
   const encrypted = encryptToken(token.accessToken);
   const now = new Date();
   await (await getMongoDb()).collection('instagram_connections').updateOne(
@@ -217,6 +221,9 @@ export async function saveInstagramConnection(input: { workspaceId: string; user
         instagramUserId: profile.userId,
         username: profile.username,
         accountType: profile.accountType,
+        businessId: profile.businessId,
+        configId: config.configId,
+        authFlow: 'unified_login',
         ...encrypted,
         tokenIssuedAt: now,
         expiresAt: token.expiresAt,
@@ -227,19 +234,26 @@ export async function saveInstagramConnection(input: { workspaceId: string; user
     },
     { upsert: true },
   );
-  return { username: profile.username, accountType: profile.accountType, expiresAt: token.expiresAt.toISOString() };
+  return { username: profile.username, accountType: profile.accountType, expiresAt: token.expiresAt?.toISOString() || null };
 }
 
 export async function getInstagramConnectionStatus(workspaceId: string) {
   await ensureInstagramIndexes();
   const connection = await (await getMongoDb()).collection('instagram_connections').findOne({ workspaceId: new ObjectId(workspaceId) });
-  if (!connection) return { configured: isInstagramAppConfigured(), connected: false, username: null, accountType: null, expiresAt: null };
+  const isUnifiedConnection = connection?.authFlow === 'unified_login'
+    && typeof connection.businessId === 'string'
+    && typeof connection.configId === 'string';
+  if (!connection) return { configured: isInstagramAppConfigured(), connected: false, needsReconnect: false, username: null, accountType: null, expiresAt: null };
+  const expiresAt = connection.expiresAt instanceof Date ? connection.expiresAt : connection.expiresAt ? new Date(connection.expiresAt) : null;
+  const expired = Boolean(expiresAt && (!Number.isFinite(expiresAt.getTime()) || expiresAt.getTime() <= Date.now()));
+  const connected = Boolean(isUnifiedConnection && !expired);
   return {
     configured: isInstagramAppConfigured(),
-    connected: true,
-    username: typeof connection.username === 'string' ? connection.username : null,
-    accountType: typeof connection.accountType === 'string' ? connection.accountType : null,
-    expiresAt: connection.expiresAt instanceof Date ? connection.expiresAt.toISOString() : null,
+    connected,
+    needsReconnect: !connected,
+    username: connected && typeof connection.username === 'string' ? connection.username : null,
+    accountType: connected && typeof connection.accountType === 'string' ? connection.accountType : null,
+    expiresAt: connected && expiresAt ? expiresAt.toISOString() : null,
   };
 }
 
@@ -255,27 +269,15 @@ async function getUsableAccessToken(workspaceId: string, expectedInstagramUserId
   const workspaceObjectId = new ObjectId(workspaceId);
   const connection = await collection.findOne({ workspaceId: workspaceObjectId }) as InstagramConnectionDocument | null;
   if (!connection) throw new Error('Instagram account is not connected to this workspace.');
-  if (expectedInstagramUserId && String(connection.instagramUserId || '') !== expectedInstagramUserId) throw new InstagramAccountMismatchError();
-  let accessToken = decryptToken(connection);
-  const expiresAt = connection.expiresAt instanceof Date ? connection.expiresAt : new Date(connection.expiresAt);
-  if (!Number.isFinite(expiresAt.getTime()) || expiresAt.getTime() <= Date.now()) throw new Error('Instagram access expired. Reconnect the account in Settings.');
-
-  if (expiresAt.getTime() - Date.now() <= 7 * 24 * 60 * 60 * 1000) {
-    const issuedAt = connection.tokenIssuedAt instanceof Date ? connection.tokenIssuedAt.getTime() : 0;
-    if (Date.now() - issuedAt < 24 * 60 * 60 * 1000) return accessToken;
-    const refreshUrl = new URL('/refresh_access_token', INSTAGRAM_GRAPH_URL);
-    refreshUrl.searchParams.set('grant_type', 'ig_refresh_token');
-    refreshUrl.searchParams.set('access_token', accessToken);
-    const refreshed = normalizeTokenResponse(await requestJson(refreshUrl));
-    accessToken = refreshed.accessToken;
-    const now = new Date();
-    const refreshResult = await collection.updateOne(
-      { _id: connection._id, workspaceId: workspaceObjectId, instagramUserId: connection.instagramUserId },
-      { $set: { ...encryptToken(accessToken), tokenIssuedAt: now, expiresAt: new Date(now.getTime() + refreshed.expiresIn * 1000), updatedAt: now } },
-    );
-    if (!refreshResult.matchedCount) throw new InstagramAccountMismatchError();
+  if (connection.authFlow !== 'unified_login' || !connection.businessId || !connection.configId) {
+    throw new Error('Reconnect Instagram using the current Meta Unified Login setup.');
   }
-  return accessToken;
+  if (expectedInstagramUserId && String(connection.instagramUserId || '') !== expectedInstagramUserId) throw new InstagramAccountMismatchError();
+  if (connection.expiresAt) {
+    const expiresAt = connection.expiresAt instanceof Date ? connection.expiresAt : new Date(connection.expiresAt);
+    if (!Number.isFinite(expiresAt.getTime()) || expiresAt.getTime() <= Date.now()) throw new Error('Instagram access expired. Reconnect the account in Settings.');
+  }
+  return decryptToken(connection);
 }
 
 function summarizePublication(publication: InstagramPublicationDocument | null): InstagramPublicationSummary | null {
@@ -480,7 +482,7 @@ export async function markInstagramPublicationFailed(input: { workspaceId: strin
 }
 
 async function publishInstagramContainer(input: { accessToken: string; apiVersion: string; instagramUserId: string; caption: string; videoUrl: string }) {
-  const url = new URL(`/${input.apiVersion}/${encodeURIComponent(input.instagramUserId)}/media`, INSTAGRAM_GRAPH_URL);
+  const url = new URL(`/${input.apiVersion}/${encodeURIComponent(input.instagramUserId)}/media`, META_GRAPH_URL);
   const response = await requestJson(url, {
     method: 'POST',
     headers: { authorization: `Bearer ${input.accessToken}`, 'content-type': 'application/json' },
@@ -491,15 +493,14 @@ async function publishInstagramContainer(input: { accessToken: string; apiVersio
 }
 
 async function getInstagramContainerStatus(input: { accessToken: string; apiVersion: string; containerId: string }) {
-  const url = new URL(`/${input.apiVersion}/${encodeURIComponent(input.containerId)}`, INSTAGRAM_GRAPH_URL);
+  const url = new URL(`/${input.apiVersion}/${encodeURIComponent(input.containerId)}`, META_GRAPH_URL);
   url.searchParams.set('fields', 'status_code');
-  url.searchParams.set('access_token', input.accessToken);
-  const response = await requestJson(url);
+  const response = await requestJson(url, { headers: { authorization: `Bearer ${input.accessToken}` } });
   return String(response.status_code || '');
 }
 
 async function publishInstagramContainerNow(input: { accessToken: string; apiVersion: string; instagramUserId: string; containerId: string }) {
-  const url = new URL(`/${input.apiVersion}/${encodeURIComponent(input.instagramUserId)}/media_publish`, INSTAGRAM_GRAPH_URL);
+  const url = new URL(`/${input.apiVersion}/${encodeURIComponent(input.instagramUserId)}/media_publish`, META_GRAPH_URL);
   const response = await requestJson(url, {
     method: 'POST',
     headers: { authorization: `Bearer ${input.accessToken}`, 'content-type': 'application/json' },
@@ -510,10 +511,9 @@ async function publishInstagramContainerNow(input: { accessToken: string; apiVer
 }
 
 async function getInstagramPermalink(input: { accessToken: string; apiVersion: string; mediaId: string }) {
-  const url = new URL(`/${input.apiVersion}/${encodeURIComponent(input.mediaId)}`, INSTAGRAM_GRAPH_URL);
+  const url = new URL(`/${input.apiVersion}/${encodeURIComponent(input.mediaId)}`, META_GRAPH_URL);
   url.searchParams.set('fields', 'permalink');
-  url.searchParams.set('access_token', input.accessToken);
-  const response = await requestJson(url);
+  const response = await requestJson(url, { headers: { authorization: `Bearer ${input.accessToken}` } });
   return typeof response.permalink === 'string' ? response.permalink : null;
 }
 

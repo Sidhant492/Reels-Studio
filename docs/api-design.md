@@ -328,8 +328,9 @@ These endpoints are the current internal prototype surface. The versioned voice 
 | DELETE `/api/reels/:reelId` | Delete a Reel’s scripts, revisions, jobs, and media while retaining minimal usage accounting |
 | GET, PUT `/api/preferences` | Read or save account-scoped audience, tone, and approved default voice |
 | GET `/api/usage?periodDays=30` | Read workspace provider usage and configured cost estimates |
-| GET `/api/instagram/connect` | Start owner-only Instagram Business Login OAuth |
-| GET `/api/instagram/callback` | Verify OAuth state, exchange/refresh tokens, and save encrypted workspace connection |
+| GET `/api/instagram/connect` | Start owner-only Facebook Login for Business OAuth using the configured Unified Login `config_id` |
+| GET `/api/instagram/callback` | Verify OAuth state, exchange the code for a Business Integration System User token, and save its encrypted workspace connection and shared Instagram asset |
+| GET, POST `/api/instagram/webhook` | Verify Meta webhook setup; validate signed notifications and acknowledge them without storing event payloads |
 | GET `/api/instagram/connection` | Return connected account metadata without exposing its token |
 | DELETE `/api/instagram/connection` | Remove the workspace Instagram connection |
 | POST `/api/instagram/publications` | Queue an already-approved Reel revision, or retry a failed publish |
