@@ -194,6 +194,7 @@ async function exchangeAuthorizationCode(code: string) {
   const url = new URL(`/${config.apiVersion}/oauth/access_token`, META_GRAPH_URL);
   url.searchParams.set('client_id', config.appId);
   url.searchParams.set('client_secret', config.appSecret);
+  url.searchParams.set('redirect_uri', config.redirectUri);
   url.searchParams.set('code', code);
   return normalizeSystemUserToken(await requestJson(url));
 }
