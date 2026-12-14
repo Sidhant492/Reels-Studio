@@ -2,6 +2,7 @@ import { Sandbox } from '@vercel/sandbox';
 
 const root = '/vercel/sandbox/reel-render';
 const version = '4.0.548';
+const image = 'vercel/sandbox/node:22';
 
 async function runChecked(sandbox, cmd, args, cwd = root) {
   const result = await sandbox.runCommand({ cmd, args, cwd });
@@ -11,7 +12,7 @@ async function runChecked(sandbox, cmd, args, cwd = root) {
 }
 
 const sandbox = await Sandbox.create({
-  runtime: 'node22',
+  image,
   timeout: 20 * 60 * 1000,
   persistent: false,
   networkPolicy: 'allow-all',
