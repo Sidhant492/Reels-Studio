@@ -78,6 +78,7 @@ export default function SignUpPage() {
         </button>
       </form>
       <p className="auth-switch">Already part of ReelStudio? <Link href="/sign-in">Sign in</Link></p>
+      <p className="auth-switch"><Link href="/privacy">Privacy policy</Link> · <Link href="/data-deletion">Data deletion</Link></p>
     </section>
   );
 }

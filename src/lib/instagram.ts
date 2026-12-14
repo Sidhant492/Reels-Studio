@@ -144,9 +144,28 @@ function providerError(payload: unknown, status: number) {
   const data = payload && typeof payload === 'object' ? payload as Record<string, any> : {};
   const detail = data.error && typeof data.error === 'object' ? data.error as Record<string, any> : data;
   const code = Number(detail.code || data.code);
+  const subcode = Number(detail.error_subcode || data.error_subcode);
+  const providerType = typeof detail.type === 'string' ? detail.type : typeof data.type === 'string' ? data.type : null;
+  const traceId = typeof detail.fbtrace_id === 'string' ? detail.fbtrace_id : typeof data.fbtrace_id === 'string' ? data.fbtrace_id : null;
   return Object.assign(new Error(`Instagram API request failed${Number.isFinite(code) && code ? ` (code ${code})` : ` (HTTP ${status})`}.`), {
     providerCode: Number.isFinite(code) ? code : null,
+    providerSubcode: Number.isFinite(subcode) ? subcode : null,
+    providerType,
+    providerTraceId: traceId,
+    httpStatus: status,
   });
+}
+
+async function withInstagramStage<T>(stage: string, action: () => T | Promise<T>): Promise<T> {
+  try {
+    return await action();
+  } catch (error) {
+    if (error && typeof error === 'object') {
+      Object.assign(error, { instagramStage: stage });
+      throw error;
+    }
+    throw Object.assign(new Error('Instagram connection failed.'), { instagramStage: stage });
+  }
 }
 
 async function requestJson(url: URL, init: RequestInit = {}) {
@@ -186,19 +205,25 @@ async function getUnifiedInstagramAccount(accessToken: string, version: string) 
   const accountsUrl = new URL(`/${version}/me/assigned_instagram_accounts`, META_GRAPH_URL);
   accountsUrl.searchParams.set('fields', 'id,username');
   const [business, accounts] = await Promise.all([
-    requestJson(businessUrl, { headers }),
-    requestJson(accountsUrl, { headers }),
+    withInstagramStage('business_lookup', () => requestJson(businessUrl, { headers })),
+    withInstagramStage('instagram_account_lookup', () => requestJson(accountsUrl, { headers })),
   ]);
   const instagramAccounts = Array.isArray(accounts.data) ? accounts.data : [];
   if (instagramAccounts.length !== 1) {
-    throw new Error(instagramAccounts.length
+    throw Object.assign(new Error(instagramAccounts.length
       ? 'Share exactly one Instagram account with ReelStudio in the Meta login configuration.'
-      : 'The Meta login did not share an Instagram professional account with ReelStudio.');
+      : 'The Meta login did not share an Instagram professional account with ReelStudio.'), {
+      instagramStage: 'account_validation',
+      instagramAccountCount: instagramAccounts.length,
+    });
   }
   const account = instagramAccounts[0] as Record<string, any>;
   const userId = typeof account.id === 'string' ? account.id : '';
   const businessId = typeof business.client_business_id === 'string' ? business.client_business_id : '';
-  if (!userId || !businessId) throw new Error('Meta did not return the connected business and Instagram account IDs.');
+  if (!userId || !businessId) throw Object.assign(new Error('Meta did not return the connected business and Instagram account IDs.'), {
+    instagramStage: 'account_validation',
+    businessIdPresent: Boolean(businessId),
+  });
   return {
     userId,
     username: typeof account.username === 'string' ? account.username : '',
@@ -208,32 +233,34 @@ async function getUnifiedInstagramAccount(accessToken: string, version: string) 
 }
 
 export async function saveInstagramConnection(input: { workspaceId: string; userId: string; code: string }) {
-  await ensureInstagramIndexes();
-  const config = appConfig();
-  const token = await exchangeAuthorizationCode(input.code);
+  await withInstagramStage('database_prepare', ensureInstagramIndexes);
+  const config = await withInstagramStage('app_configuration', appConfig);
+  const token = await withInstagramStage('token_exchange', () => exchangeAuthorizationCode(input.code));
   const profile = await getUnifiedInstagramAccount(token.accessToken, config.apiVersion);
-  const encrypted = encryptToken(token.accessToken);
+  const encrypted = await withInstagramStage('token_encryption', () => encryptToken(token.accessToken));
   const now = new Date();
-  await (await getMongoDb()).collection('instagram_connections').updateOne(
-    { workspaceId: new ObjectId(input.workspaceId) },
-    {
-      $set: {
-        instagramUserId: profile.userId,
-        username: profile.username,
-        accountType: profile.accountType,
-        businessId: profile.businessId,
-        configId: config.configId,
-        authFlow: 'unified_login',
-        ...encrypted,
-        tokenIssuedAt: now,
-        expiresAt: token.expiresAt,
-        connectedBy: input.userId,
-        updatedAt: now,
+  await withInstagramStage('connection_persistence', async () => {
+    await (await getMongoDb()).collection('instagram_connections').updateOne(
+      { workspaceId: new ObjectId(input.workspaceId) },
+      {
+        $set: {
+          instagramUserId: profile.userId,
+          username: profile.username,
+          accountType: profile.accountType,
+          businessId: profile.businessId,
+          configId: config.configId,
+          authFlow: 'unified_login',
+          ...encrypted,
+          tokenIssuedAt: now,
+          expiresAt: token.expiresAt,
+          connectedBy: input.userId,
+          updatedAt: now,
+        },
+        $setOnInsert: { createdAt: now },
       },
-      $setOnInsert: { createdAt: now },
-    },
-    { upsert: true },
-  );
+      { upsert: true },
+    );
+  });
   return { username: profile.username, accountType: profile.accountType, expiresAt: token.expiresAt?.toISOString() || null };
 }
 

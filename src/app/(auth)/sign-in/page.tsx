@@ -75,6 +75,7 @@ export default function SignInPage() {
         </button>
       </form>
       <p className="auth-switch">Joining the team? <Link href="/sign-up">Create an account with an invite</Link></p>
+      <p className="auth-switch"><Link href="/privacy">Privacy policy</Link> · <Link href="/data-deletion">Data deletion</Link></p>
     </section>
   );
 }
