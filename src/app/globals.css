@@ -786,3 +786,26 @@ button, a, select { -webkit-tap-highlight-color: transparent; }
 .instagram-publication-panel > strong { font-size: 12px; }
 .instagram-publication-panel p { margin: 8px 0 0; }
 .instagram-publication-panel a { color: #2459a6; text-decoration: underline; }
+
+.public-policy-shell { min-height: 100vh; background: #f5f5f7; }
+.public-policy-header { display: flex; align-items: center; justify-content: space-between; gap: 20px; padding: 22px max(24px, calc((100vw - 980px) / 2)); border-bottom: 1px solid #e2e2e7; background: #fff; color: var(--muted); font-size: 13px; }
+.public-policy-brand { color: var(--ink); font-size: 20px; font-weight: 650; letter-spacing: -.055em; text-decoration: none; }
+.public-policy-content { max-width: 900px; margin: 48px auto; padding: 56px 68px; border: 1px solid #e8e8ed; border-radius: 22px; background: #fff; box-shadow: 0 16px 48px #1d1d1f0a; }
+.public-policy-eyebrow { margin: 0 0 12px; color: #6e6e73; font-size: 11px; font-weight: 650; letter-spacing: .11em; }
+.public-policy-content h1 { margin: 0; font-size: clamp(34px, 5vw, 48px); letter-spacing: -.055em; line-height: 1.08; }
+.public-policy-updated { margin: 13px 0 27px !important; color: #86868b; font-size: 13px; }
+.public-policy-content h2 { margin: 34px 0 10px; font-size: 19px; letter-spacing: -.025em; }
+.public-policy-content p, .public-policy-content li { color: #515154; font-size: 15px; line-height: 1.75; }
+.public-policy-content p { margin: 13px 0; }
+.public-policy-content ul { display: grid; gap: 9px; margin: 12px 0 0; padding-left: 22px; }
+.public-policy-content strong { color: #29292c; }
+.public-policy-footer { margin-top: 42px; padding-top: 21px; border-top: 1px solid #e8e8ed; }
+.public-policy-footer a { color: #06c; font-size: 14px; text-decoration: none; }
+.public-policy-footer a:hover { text-decoration: underline; }
+
+@media (max-width: 650px) {
+  .public-policy-header { padding: 18px 20px; }
+  .public-policy-content { margin: 20px 12px; padding: 32px 24px; border-radius: 16px; }
+  .public-policy-content h2 { font-size: 17px; }
+  .public-policy-content p, .public-policy-content li { font-size: 14px; }
+}
