@@ -3,6 +3,8 @@ import type { ReelPlan, ReelScene, VisualType } from './types';
 const DEFAULT_WORDS_PER_MINUTE = 141;
 const MIN_ESTIMATED_SECONDS = 72;
 const MAX_ESTIMATED_SECONDS = 81;
+const MIN_ACCEPTED_SECONDS = 60;
+const MAX_ACCEPTED_SECONDS = 90;
 const MAX_PLAN_ATTEMPTS = 2;
 
 const visualTypes: VisualType[] = ['process', 'cycle', 'compare', 'concept'];
@@ -339,7 +341,12 @@ export async function createReelPlan(
 
     const sceneScript = value.scenes.map((scene) => scene.narration.trim()).join(' ');
     const wordCount = countWords(sceneScript);
-    if (wordCount >= minWords && wordCount <= maxWords) {
+    const estimatedDurationSeconds = Math.round((wordCount / wordsPerMinute) * 60 * 10) / 10;
+    const isInPreferredWordRange = wordCount >= minWords && wordCount <= maxWords;
+    const isShortButWithinDurationLimit = wordCount < minWords
+      && estimatedDurationSeconds >= MIN_ACCEPTED_SECONDS
+      && estimatedDurationSeconds <= MAX_ACCEPTED_SECONDS;
+    if (isInPreferredWordRange || isShortButWithinDurationLimit) {
       return {
         title: value.title,
         script: sceneScript,
@@ -349,7 +356,7 @@ export async function createReelPlan(
           scriptWordCount: wordCount,
           targetWordRange: { min: minWords, max: maxWords },
           estimatedWordsPerMinute: wordsPerMinute,
-          estimatedDurationSeconds: Math.round((wordCount / wordsPerMinute) * 60 * 10) / 10,
+          estimatedDurationSeconds,
           attempts: attempt,
           checkedAt: new Date(),
         },
@@ -366,7 +373,8 @@ export async function createReelPlan(
     if (attempt === MAX_PLAN_ATTEMPTS) {
       throw new GeminiPlanGenerationError(
         'Gemini produced ' + wordCount + ' spoken words after ' + MAX_PLAN_ATTEMPTS
-        + ' drafts; the target is ' + minWords + ' to ' + maxWords
+        + ' drafts (' + estimatedDurationSeconds + ' seconds estimated); it did not meet the preferred '
+        + minWords + ' to ' + maxWords + ' words or the 60–90 second acceptance window'
         + '. ElevenLabs was not called, so no voiceover credits were used.',
         usageSnapshot(),
       );
