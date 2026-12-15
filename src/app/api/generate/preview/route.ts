@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { createReelPlan, GeminiPlanGenerationError } from '@/lib/gemini';
-import { createManualReelPlan } from '@/lib/manual-plan';
+import { createManualReelPlan, getEstimatedWordsPerMinute } from '@/lib/manual-plan';
 import { beginLlmUsageEvent, createWorkspacePlanPreview, finalizeLlmUsageEvent } from '@/lib/reel-repository';
 import { createRequestId, logApiFailure } from '@/lib/observability';
 import { checkWorkspaceRateLimit, workspaceRateLimitResponse } from '@/lib/rate-limit';
@@ -61,12 +61,11 @@ export async function POST(request: Request) {
 
   if (mode === 'manual') {
     try {
-      const wordsPerMinute = Number(process.env.ELEVENLABS_ESTIMATED_WORDS_PER_MINUTE || 141);
       const plan = createManualReelPlan({
         topic,
         script,
         visualType: visualType as VisualType,
-        wordsPerMinute,
+        wordsPerMinute: getEstimatedWordsPerMinute(),
       });
       const saved = await createWorkspacePlanPreview({
         workspaceId: access.context.workspace.id,

@@ -8,6 +8,11 @@ const STOP_WORDS = new Set([
   'who', 'will', 'with', 'you', 'your',
 ]);
 
+export function getEstimatedWordsPerMinute(value = process.env.ELEVENLABS_ESTIMATED_WORDS_PER_MINUTE) {
+  const configured = Number(value || 141);
+  return Number.isFinite(configured) && configured >= 80 && configured <= 220 ? configured : 141;
+}
+
 function countWords(text: string) {
   return text.trim().split(/\s+/).filter(Boolean).length;
 }
@@ -37,11 +42,11 @@ export function createManualReelPlan(input: {
   }
   if (!VISUAL_TYPES.includes(input.visualType)) throw new Error('Choose one of the available visual layouts.');
 
-  const configuredWordsPerMinute = input.wordsPerMinute ?? 141;
-  const wordsPerMinute = Number.isFinite(configuredWordsPerMinute)
-    && configuredWordsPerMinute >= 80 && configuredWordsPerMinute <= 220
-    ? configuredWordsPerMinute
-    : 141;
+  const wordsPerMinute = input.wordsPerMinute === undefined
+    ? getEstimatedWordsPerMinute()
+    : Number.isFinite(input.wordsPerMinute) && input.wordsPerMinute >= 80 && input.wordsPerMinute <= 220
+      ? input.wordsPerMinute
+      : 141;
   const scriptWordCount = countWords(script);
   const estimatedDurationSeconds = Math.round((scriptWordCount / wordsPerMinute) * 60 * 10) / 10;
   const targetWordRange = {

@@ -138,6 +138,7 @@ export default function Home() {
   const [manualScript, setManualScript] = useState('');
   const [manualVisualPrompt, setManualVisualPrompt] = useState('');
   const [manualVisualType, setManualVisualType] = useState<'process' | 'cycle' | 'compare' | 'concept'>('concept');
+  const [estimatedWordsPerMinute, setEstimatedWordsPerMinute] = useState<number | null>(null);
   const [workingPrompt, setWorkingPrompt] = useState('');
   const [promptMessages, setPromptMessages] = useState<PromptMessage[]>([]);
   const [promptFeedback, setPromptFeedback] = useState('');
@@ -207,6 +208,12 @@ export default function Home() {
         if (!voicesResponse.ok) throw new Error(voicesData.message || voicesData.error || 'Could not load voices.');
         const allVoices = voicesData.voices as Voice[];
         setVoices(allVoices);
+        if (typeof voicesData.estimatedWordsPerMinute === 'number'
+          && Number.isFinite(voicesData.estimatedWordsPerMinute)
+          && voicesData.estimatedWordsPerMinute >= 80
+          && voicesData.estimatedWordsPerMinute <= 220) {
+          setEstimatedWordsPerMinute(voicesData.estimatedWordsPerMinute);
+        }
         const preferences = await loadAccountPreferences(allVoices.map((voice) => voice.voice_id));
         if (!pending && !savedPreview) {
           setAudience(preferences.audience || DEFAULT_PREFERENCES.audience);
@@ -578,6 +585,11 @@ export default function Home() {
     clearScriptPreview();
   }
 
+  const manualWordCount = manualScript.trim() ? manualScript.trim().split(/\s+/).length : 0;
+  const manualEstimatedDuration = estimatedWordsPerMinute
+    ? Math.round((manualWordCount / estimatedWordsPerMinute) * 60)
+    : null;
+
   return (
     <>
       <section className="page-intro">
@@ -765,7 +777,7 @@ export default function Home() {
                 placeholder="Paste the complete narration exactly as you want it spoken. Aim for about 60–90 seconds."
               />
               <div className="manual-script-meta">
-                <span>{manualScript.trim() ? manualScript.trim().split(/\s+/).length : 0} words · approx. {Math.round(((manualScript.trim() ? manualScript.trim().split(/\s+/).length : 0) / 141) * 60)} sec at 141 words/min</span>
+                <span>{manualWordCount} words · {manualEstimatedDuration === null ? 'loading configured pace…' : `approx. ${manualEstimatedDuration} sec at ${estimatedWordsPerMinute} words/min`}</span>
                 <span>{manualScript.length}/10,000 characters</span>
               </div>
 
