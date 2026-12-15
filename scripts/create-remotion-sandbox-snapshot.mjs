@@ -1,6 +1,6 @@
 import { Sandbox } from '@vercel/sandbox';
 
-const root = '/vercel/sandbox/reel-render';
+const root = '/tmp/reel-render';
 const version = '4.0.548';
 const image = 'vercel/sandbox/node:22';
 
@@ -13,13 +13,15 @@ async function runChecked(sandbox, cmd, args, cwd = root) {
 
 const sandbox = await Sandbox.create({
   image,
+  architecture: 'arm64',
+  region: 'iad1',
   timeout: 20 * 60 * 1000,
   persistent: false,
   networkPolicy: 'allow-all',
 });
 
 try {
-  await runChecked(sandbox, 'mkdir', ['-p', root], '/vercel/sandbox');
+  await runChecked(sandbox, 'mkdir', ['-p', root], '/tmp');
   await sandbox.writeFiles([{
     path: `${root}/package.json`,
     content: Buffer.from(JSON.stringify({ name: 'reelstudio-remotion-runner', private: true, type: 'module' })),
