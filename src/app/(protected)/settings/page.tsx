@@ -12,7 +12,7 @@ type UsageReport = {
   scriptPreviews: number;
   succeeded: number;
   failed: number;
-  geminiTokens: number;
+  llmTokens: number;
   elevenlabsCharacters: number;
   estimatedCost: number | null;
   costTrackedJobs: number;
@@ -188,7 +188,7 @@ export default function SettingsPage() {
               <div className="setting-summary"><span>Generations</span><strong>{usage.generations} <small>({usage.succeeded} completed · {usage.failed} failed)</small></strong></div>
               <div className="setting-summary"><span>Prompt refinements</span><strong>{usage.promptRequests.toLocaleString('en-IN')}</strong></div>
               <div className="setting-summary"><span>Script previews</span><strong>{usage.scriptPreviews.toLocaleString('en-IN')}</strong></div>
-              <div className="setting-summary"><span>Gemini tokens</span><strong>{usage.geminiTokens.toLocaleString('en-IN')}</strong></div>
+              <div className="setting-summary"><span>LLM tokens</span><strong>{usage.llmTokens.toLocaleString('en-IN')}</strong></div>
               <div className="setting-summary"><span>ElevenLabs characters</span><strong>{usage.elevenlabsCharacters.toLocaleString('en-IN')}</strong></div>
               <div className="setting-summary"><span>Estimated cost</span><strong>{usage.estimatedCost === null ? usage.costEstimateStatus === 'empty' ? 'No provider usage' : usage.costEstimateStatus === 'partial' ? `Incomplete · jobs ${usage.costTrackedJobs}/${usage.generations}, prompt refinements ${usage.costTrackedPromptRequests}/${usage.promptRequests}, previews ${usage.costTrackedScriptPreviews}/${usage.scriptPreviews} tracked` : 'Rates not configured or usage incomplete' : `${usage.currency || 'USD'} ${usage.estimatedCost.toFixed(4)}`}</strong></div>
             </> : <p className="fixed-format-note">Usage report unavailable.</p>}

@@ -17,7 +17,7 @@ The API is designed for the later UI work. Google Stitch can be used to explore 
 - Educational portrait Reels for Indian school and early-college students.
 - Default target is 60–90 seconds, 9:16, 1080 × 1920 MP4.
 - The API accepts a workspace voice profile, not an arbitrary provider voice ID.
-- Gemini validates the script length before any ElevenLabs request. It allows one Gemini-only rewrite; ElevenLabs is called only after the word-count preflight passes.
+- Gemini aims for 170–190 spoken words (about 72–81 seconds at the calibrated voice rate). A shorter draft passes when its estimated duration remains within 60–90 seconds; drafts above the preferred maximum or outside that acceptance window may get one Gemini-only rewrite. ElevenLabs is called only after preflight passes.
 - A post-TTS duration check remains. If the actual duration misses the range, do not automatically spend credits on another ElevenLabs call.
 
 ## 2. API conventions
@@ -264,8 +264,8 @@ A generation job moves through queued, planning, preflight, synthesizing, aligni
 
 1. Gemini returns a schema-valid plan.
 2. The server counts only the narration obtained by joining scene narration in order.
-3. The target word range is calculated from the selected voice profile’s estimatedWordsPerMinute. The current prototype uses 141 words per minute and targets 170–190 words, based on a measured sample.
-4. If the count is outside the range, make at most one Gemini rewrite. If the second draft still fails, mark the job failed with SCRIPT_PREFLIGHT_FAILED and do not call ElevenLabs; the client reads this result from the job resource.
+3. The preferred word range is calculated from the selected voice profile’s estimatedWordsPerMinute. The current prototype uses 141 words per minute and targets 170–190 words, based on a measured sample.
+4. A shorter-than-preferred draft passes immediately if its estimated duration is still 60–90 seconds. Drafts estimated below 60 seconds or above the preferred maximum may receive one Gemini rewrite. If the second draft still fails preflight, mark the job failed with SCRIPT_PREFLIGHT_FAILED and do not call ElevenLabs; the client reads this result from the job resource.
 5. After preflight passes, call ElevenLabs once for that job. If actual voice duration is outside 60–90 seconds, store the returned audio when available, fail with TTS_DURATION_OUT_OF_RANGE, and do not automatically call ElevenLabs again.
 6. Inngest persists successful named stages and deduplicates the event by job ID. Whole-workflow automatic retries are disabled (`retries: 0`) so an ambiguous provider timeout cannot automatically spend another ElevenLabs credit. Retry a saved queued job with its same idempotency key; after a terminal failure, a user must explicitly create a new job. Provider calls cannot be guaranteed exactly-once if a process stops after the provider accepts a request but before the result is saved.
 

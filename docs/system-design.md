@@ -64,7 +64,7 @@ flowchart LR
 ## 4. Generation workflow
 
 1. **Create request:** validate topic, audience, tone, target duration, and enabled voice profile. Create a Reel, a revision, and a queued job. Use an idempotency key so a double-click does not start duplicate work.
-2. **Plan and preflight:** ask Gemini for 170–190 spoken words (target 180), based on the current voice sample of 185 words in 78.8 seconds, or about 141 words per minute. Validate the schema and count only joined scene narration. If the count is outside the calibrated range, allow one Gemini-only rewrite. Do not call ElevenLabs until preflight passes.
+2. **Plan and preflight:** ask Gemini for the preferred 170–190 spoken words (target 180), based on the current voice sample of 185 words in 78.8 seconds, or about 141 words per minute. Validate the schema and count only joined scene narration. Accept a shorter draft immediately when its estimated duration remains 60–90 seconds; allow one Gemini-only rewrite for drafts outside that safe window or above the preferred maximum. Do not call ElevenLabs until preflight passes.
 3. **Synthesize:** call ElevenLabs with the selected provider voice ID. Save the returned audio and timing as a job artifact. Record the provider request ID and usage metadata when available.
 4. **Align:** map scene boundaries to character timestamps. Use normalized text offsets rather than raw substring matching so punctuation and whitespace do not break alignment.
 5. **Check duration:** use actual audio timing as the final source of truth. If it is outside 60–90 seconds, preserve the audio and report its measured duration; do not automatically call ElevenLabs again. Do not start Remotion with an out-of-range file.

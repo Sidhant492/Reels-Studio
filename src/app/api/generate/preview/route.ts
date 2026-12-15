@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { createReelPlan, GeminiPlanGenerationError } from '@/lib/gemini';
-import { beginGeminiUsageEvent, createWorkspacePlanPreview, finalizeGeminiUsageEvent } from '@/lib/reel-repository';
+import { beginLlmUsageEvent, createWorkspacePlanPreview, finalizeLlmUsageEvent } from '@/lib/reel-repository';
 import { createRequestId, logApiFailure } from '@/lib/observability';
 import { checkWorkspaceRateLimit, workspaceRateLimitResponse } from '@/lib/rate-limit';
 import { getWorkspaceAccess, hasTrustedRequestOrigin, workspaceAccessError } from '@/lib/workspace';
@@ -51,17 +51,17 @@ export async function POST(request: Request) {
   }
 
   const model = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
-  if (!process.env.GEMINI_API_KEY) {
+  if (!process.env.GEMINI_API_KEY && !process.env.OPENROUTER_API_KEY) {
     return NextResponse.json({
       error: 'SCRIPT_PREVIEW_UNAVAILABLE',
-      message: 'Gemini is not configured. Add the API key and try again.',
+      message: 'No language model provider is configured. Add a Gemini or OpenRouter API key and try again.',
       requestId,
     }, { status: 503 });
   }
 
   let usageEventId: string;
   try {
-    usageEventId = await beginGeminiUsageEvent({
+    usageEventId = await beginLlmUsageEvent({
       workspaceId: access.context.workspace.id,
       requestId,
       sourceType: 'script_preview',
@@ -71,7 +71,7 @@ export async function POST(request: Request) {
     logApiFailure(requestId, '/api/generate/preview usage reservation', error);
     return NextResponse.json({
       error: 'SCRIPT_PREVIEW_USAGE_UNAVAILABLE',
-      message: 'Usage tracking is temporarily unavailable, so Gemini was not called. Please try again.',
+      message: 'Usage tracking is temporarily unavailable, so no language model was called. Please try again.',
       requestId,
     }, { status: 503 });
   }
@@ -82,13 +82,11 @@ export async function POST(request: Request) {
     plan = await createReelPlan(generationPrompt, audience, tone, wordsPerMinute);
   } catch (error) {
     try {
-      await finalizeGeminiUsageEvent({
+      await finalizeLlmUsageEvent({
         workspaceId: access.context.workspace.id,
         eventId: usageEventId,
         status: 'failed',
-        ...(error instanceof GeminiPlanGenerationError
-          ? error.usage
-          : { geminiInputTokens: null, geminiOutputTokens: null, geminiTokens: null, usageComplete: false }),
+        ...(error instanceof GeminiPlanGenerationError ? { usage: error.usage } : {}),
       });
     } catch (usageError) {
       logApiFailure(requestId, '/api/generate/preview usage finalization', usageError);
@@ -100,12 +98,12 @@ export async function POST(request: Request) {
     }
 
     if (error instanceof GeminiPlanGenerationError) {
-      logApiFailure(requestId, '/api/generate/preview Gemini', error);
+      logApiFailure(requestId, '/api/generate/preview language model', error);
       return NextResponse.json({
         error: 'SCRIPT_PREVIEW_FAILED',
         message: error.message,
         requestId,
-      }, { status: 422 });
+      }, { status: error.providerUnavailable ? 503 : 422 });
     }
 
     logApiFailure(requestId, '/api/generate/preview POST', error);
@@ -117,11 +115,11 @@ export async function POST(request: Request) {
   }
 
   try {
-    await finalizeGeminiUsageEvent({
+    await finalizeLlmUsageEvent({
       workspaceId: access.context.workspace.id,
       eventId: usageEventId,
       status: 'succeeded',
-      ...(plan.usage || { geminiInputTokens: null, geminiOutputTokens: null, geminiTokens: null, usageComplete: false }),
+      ...(plan.usage ? { usage: plan.usage } : {}),
     });
   } catch (error) {
     logApiFailure(requestId, '/api/generate/preview usage finalization', error);

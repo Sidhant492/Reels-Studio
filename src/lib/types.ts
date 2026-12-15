@@ -18,16 +18,33 @@ export type ReelPreflight = {
   checkedAt: Date;
 };
 
+export type LlmProvider = 'gemini' | 'openrouter';
+
+export type LlmCallUsage = {
+  provider: LlmProvider;
+  model: string;
+  inputTokens: number | null;
+  outputTokens: number | null;
+  totalTokens: number | null;
+  usageComplete: boolean;
+};
+
+export type LlmUsage = {
+  llmProvider: LlmProvider | 'mixed' | null;
+  llmModel: string | null;
+  llmInputTokens: number | null;
+  llmOutputTokens: number | null;
+  llmTokens: number | null;
+  llmCalls: LlmCallUsage[];
+  usageComplete: boolean;
+};
+
 export type ReelPlan = {
   title: string;
   script: string;
   scenes: ReelScene[];
   preflight: ReelPreflight;
-  usage?: {
-    geminiInputTokens: number;
-    geminiOutputTokens: number;
-    geminiTokens: number;
-  };
+  usage?: LlmUsage;
 };
 
 export type TimedScene = ReelScene & {

@@ -221,7 +221,7 @@ One job represents one requested generation attempt and is the source of truth f
 }
 ~~~
 
-The preflight word count and estimate are stored before TTS. A bounded Gemini rewrite may correct an out-of-range draft; no ElevenLabs request is made until a draft passes. Store sanitized provider errors and request IDs for support. Never store API keys or raw authorization headers. Keep event payloads small: send record IDs to Inngest, not the whole prompt or media.
+The preflight word count and estimate are stored before TTS. The preferred target is 170–190 words; shorter narration passes when its estimated duration is 60–90 seconds at the selected voice rate. A bounded Gemini rewrite may correct drafts outside the safe duration window or above the preferred maximum. No ElevenLabs request is made until preflight passes. Store sanitized provider errors and request IDs for support. Never store API keys or raw authorization headers. Keep event payloads small: send record IDs to Inngest, not the whole prompt or media.
 
 ### media_assets
 
