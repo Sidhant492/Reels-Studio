@@ -5,6 +5,7 @@ const OPENROUTER_FREE_MODELS = [
   'google/gemma-4-26b-a4b-it:free',
   'z-ai/glm-5.3:free',
 ];
+const OPENROUTER_MAX_REQUEST_TIMEOUT_MS = 20_000;
 
 type JsonSchema = Record<string, unknown>;
 
@@ -156,7 +157,7 @@ async function requestOpenRouter(input: {
       temperature: input.temperature,
       max_tokens: input.maxOutputTokens,
     }),
-    signal: AbortSignal.timeout(Math.min(input.timeoutMs || 90_000, 25_000)),
+    signal: AbortSignal.timeout(Math.min(input.timeoutMs || 90_000, OPENROUTER_MAX_REQUEST_TIMEOUT_MS)),
   });
 
   if (!response.ok) {
@@ -199,12 +200,24 @@ export async function requestStructuredJson<T>(input: {
 
   const validateResponse = (text: string) => input.validate(JSON.parse(text.trim()) as unknown);
   if (process.env.GEMINI_API_KEY) {
+    let usageRecorded = false;
     try {
       const response = await requestGemini(input);
       calls.push(response.usage);
+      usageRecorded = true;
       const value = validateResponse(response.text);
       return { value, usage: mergeLlmUsage([{ ...emptyLlmUsage(), llmCalls: calls }]) };
     } catch (error) {
+      if (!usageRecorded) {
+        calls.push({
+          provider: 'gemini',
+          model: input.geminiModel,
+          inputTokens: null,
+          outputTokens: null,
+          totalTokens: null,
+          usageComplete: false,
+        });
+      }
       failures.push(error instanceof Error ? error.message : 'Gemini request failed.');
     }
   } else {
