@@ -11,7 +11,7 @@ type RenderProps = {
 
 const REMOTION_VERSION = '4.0.548';
 const REMOTION_SANDBOX_IMAGE = 'vercel/sandbox/node:22';
-const SANDBOX_ROOT = '/vercel/sandbox/reel-render';
+const SANDBOX_ROOT = '/tmp/reel-render';
 const SANDBOX_SESSION_MAX_MS = 180_000;
 const SANDBOX_SESSION_MIN_MS = 30_000;
 
@@ -76,7 +76,7 @@ export async function renderInVercelSandbox(input: {
       "const composition = await selectComposition({ serveUrl, id: 'EducationalReel', inputProps: input.inputProps });",
       `await renderMedia({ composition, serveUrl, codec: 'h264', outputLocation: '${SANDBOX_ROOT}/render.mp4', inputProps: input.inputProps, audioCodec: 'aac', disableSharedMemoryCapture: true });`,
     ].join('\n'));
-    await runChecked(sandbox, 'mkdir', ['-p', SANDBOX_ROOT, `${SANDBOX_ROOT}/bundle`], 'Preparing the render workspace', '/vercel/sandbox');
+    await runChecked(sandbox, 'mkdir', ['-p', SANDBOX_ROOT, `${SANDBOX_ROOT}/bundle`], 'Preparing the render workspace', '/tmp');
     if (!snapshotId) {
       await sandbox.writeFiles([{ path: `${SANDBOX_ROOT}/package.json`, content: packageJson }]);
       await runChecked(sandbox, 'npm', [
