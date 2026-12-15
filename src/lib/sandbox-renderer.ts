@@ -51,7 +51,6 @@ export async function renderInVercelSandbox(input: {
   const sandbox = snapshotId
     ? await Sandbox.create({
       source: { type: 'snapshot', snapshotId },
-      architecture: 'arm64',
       region: 'iad1',
       timeout,
       persistent: false,
