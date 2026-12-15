@@ -202,7 +202,14 @@ export async function requestStructuredJson<T>(input: {
   if (process.env.GEMINI_API_KEY) {
     let usageRecorded = false;
     try {
-      const response = await requestGemini(input);
+      const response = await requestGemini({
+        model: input.geminiModel,
+        prompt: input.prompt,
+        schema: input.schema,
+        temperature: input.temperature,
+        maxOutputTokens: input.maxOutputTokens,
+        timeoutMs: input.timeoutMs,
+      });
       calls.push(response.usage);
       usageRecorded = true;
       const value = validateResponse(response.text);
@@ -234,7 +241,13 @@ export async function requestStructuredJson<T>(input: {
 
     for (const model of models) {
       try {
-        const response = await requestOpenRouter({ ...input, model });
+        const response = await requestOpenRouter({
+          model,
+          prompt: input.prompt,
+          temperature: input.temperature,
+          maxOutputTokens: input.maxOutputTokens,
+          timeoutMs: input.timeoutMs,
+        });
         calls.push(response.usage);
         const value = validateResponse(response.text);
         return { value, usage: mergeLlmUsage([{ ...emptyLlmUsage(), llmCalls: calls }]) };
