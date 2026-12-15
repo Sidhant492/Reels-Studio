@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { GeminiPromptRefinementError, refineReelPrompt } from '@/lib/gemini';
-import { beginGeminiUsageEvent, finalizeGeminiUsageEvent } from '@/lib/reel-repository';
+import { beginLlmUsageEvent, finalizeLlmUsageEvent } from '@/lib/reel-repository';
 import { createRequestId, logApiFailure } from '@/lib/observability';
 import { checkWorkspaceRateLimit, workspaceRateLimitResponse } from '@/lib/rate-limit';
 import { getWorkspaceAccess, hasTrustedRequestOrigin, workspaceAccessError } from '@/lib/workspace';
@@ -56,17 +56,17 @@ export async function POST(request: Request) {
   }
 
   const model = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
-  if (!process.env.GEMINI_API_KEY) {
+  if (!process.env.GEMINI_API_KEY && !process.env.OPENROUTER_API_KEY) {
     return NextResponse.json({
       error: 'PROMPT_REFINEMENT_UNAVAILABLE',
-      message: 'Gemini is not configured. Add the API key and try again.',
+      message: 'No language model provider is configured. Add a Gemini or OpenRouter API key and try again.',
       requestId,
     }, { status: 503 });
   }
 
   let usageEventId: string;
   try {
-    usageEventId = await beginGeminiUsageEvent({
+    usageEventId = await beginLlmUsageEvent({
       workspaceId: access.context.workspace.id,
       requestId,
       sourceType: 'prompt_refinement',
@@ -76,7 +76,7 @@ export async function POST(request: Request) {
     logApiFailure(requestId, '/api/prompts/refine usage reservation', error);
     return NextResponse.json({
       error: 'PROMPT_REFINEMENT_USAGE_UNAVAILABLE',
-      message: 'Usage tracking is temporarily unavailable, so Gemini was not called. Please try again.',
+      message: 'Usage tracking is temporarily unavailable, so no language model was called. Please try again.',
       requestId,
     }, { status: 503 });
   }
@@ -92,13 +92,11 @@ export async function POST(request: Request) {
     });
   } catch (error) {
     try {
-      await finalizeGeminiUsageEvent({
+      await finalizeLlmUsageEvent({
         workspaceId: access.context.workspace.id,
         eventId: usageEventId,
         status: 'failed',
-        ...(error instanceof GeminiPromptRefinementError
-          ? error.usage
-          : { geminiInputTokens: null, geminiOutputTokens: null, geminiTokens: null, usageComplete: false }),
+        ...(error instanceof GeminiPromptRefinementError ? { usage: error.usage } : {}),
       });
     } catch (usageError) {
       logApiFailure(requestId, '/api/prompts/refine usage finalization', usageError);
@@ -109,20 +107,20 @@ export async function POST(request: Request) {
       }, { status: 503 });
     }
 
-    logApiFailure(requestId, '/api/prompts/refine Gemini', error);
+    logApiFailure(requestId, '/api/prompts/refine language model', error);
     return NextResponse.json({
       error: 'PROMPT_REFINEMENT_UNAVAILABLE',
-      message: 'Gemini could not prepare an updated prompt right now. Your idea and feedback are still here; try again.',
+      message: 'The configured language models could not prepare an updated prompt right now. Your idea and feedback are still here; try again.',
       requestId,
     }, { status: 503 });
   }
 
   try {
-    await finalizeGeminiUsageEvent({
+    await finalizeLlmUsageEvent({
       workspaceId: access.context.workspace.id,
       eventId: usageEventId,
       status: 'succeeded',
-      ...result.usage,
+      usage: result.usage,
     });
   } catch (error) {
     logApiFailure(requestId, '/api/prompts/refine usage finalization', error);

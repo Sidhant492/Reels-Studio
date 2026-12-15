@@ -201,6 +201,12 @@ export async function createGenerationRecords(input: StartGenerationInput) {
     },
     providerRequestIds: { gemini: null, elevenlabs: null },
     usage: {
+      llmProvider: null,
+      llmModel: null,
+      llmInputTokens: null,
+      llmOutputTokens: null,
+      llmTokens: null,
+      llmCalls: [],
       geminiInputTokens: 0,
       geminiOutputTokens: 0,
       geminiTokens: 0,
@@ -318,6 +324,12 @@ export async function createRevisionGenerationRecords(input: {
     voiceProfileSnapshot: voiceSnapshot,
     providerRequestIds: { gemini: null, elevenlabs: null },
     usage: {
+      llmProvider: null,
+      llmModel: null,
+      llmInputTokens: null,
+      llmOutputTokens: null,
+      llmTokens: null,
+      llmCalls: [],
       geminiInputTokens: null,
       geminiOutputTokens: null,
       geminiTokens: null,
@@ -490,7 +502,7 @@ export async function createSceneRenderGenerationRecords(input: {
     promptSnapshot: sourceRevision.promptSnapshot || { topic: reel.topic, audience: reel.audience, tone: reel.tone },
     voiceProfileSnapshot: sourceRevision.voiceProfileSnapshot || {},
     providerRequestIds: { gemini: null, elevenlabs: null },
-    usage: { geminiInputTokens: null, geminiOutputTokens: null, geminiTokens: null, geminiPlanAttempts: null, elevenlabsCharacters: null, estimatedCost: null, currency: null, costEstimateComplete: false },
+    usage: { llmProvider: null, llmModel: null, llmInputTokens: null, llmOutputTokens: null, llmTokens: null, llmCalls: [], geminiInputTokens: null, geminiOutputTokens: null, geminiTokens: null, geminiPlanAttempts: null, elevenlabsCharacters: null, estimatedCost: null, currency: null, costEstimateComplete: false },
     preflight: sourceRevision.preflight || null,
     error: null,
     createdAt: now,
@@ -655,9 +667,12 @@ export async function createRevisionFromPlan(input: {
           revisionId,
           preflight: input.plan.preflight,
           ...(input.plan.usage ? {
-            'usage.geminiInputTokens': input.plan.usage.geminiInputTokens,
-            'usage.geminiOutputTokens': input.plan.usage.geminiOutputTokens,
-            'usage.geminiTokens': input.plan.usage.geminiTokens,
+            'usage.llmProvider': input.plan.usage.llmProvider,
+            'usage.llmModel': input.plan.usage.llmModel,
+            'usage.llmInputTokens': input.plan.usage.llmInputTokens,
+            'usage.llmOutputTokens': input.plan.usage.llmOutputTokens,
+            'usage.llmTokens': input.plan.usage.llmTokens,
+            'usage.llmCalls': input.plan.usage.llmCalls,
             'usage.geminiPlanAttempts': input.plan.preflight.attempts,
           } : {}),
           updatedAt: now,
@@ -696,9 +711,12 @@ export async function updateRevisionAlignment(input: {
 export async function updateGenerationUsage(input: {
   workspaceId: string;
   jobId: string;
-  geminiInputTokens?: number | null;
-  geminiOutputTokens?: number | null;
-  geminiTokens?: number | null;
+  llmProvider?: string | null;
+  llmModel?: string | null;
+  llmInputTokens?: number | null;
+  llmOutputTokens?: number | null;
+  llmTokens?: number | null;
+  llmCalls?: Array<{ provider: string; model: string; inputTokens: number | null; outputTokens: number | null; totalTokens: number | null; usageComplete: boolean }>;
   elevenlabsCharacters?: number;
   elevenlabsRequestId?: string | null;
 }) {
@@ -708,7 +726,7 @@ export async function updateGenerationUsage(input: {
   if (!job) return;
 
   const usage = { ...(job.usage || {}) } as Record<string, unknown>;
-  for (const field of ['geminiInputTokens', 'geminiOutputTokens', 'geminiTokens', 'elevenlabsCharacters'] as const) {
+  for (const field of ['llmProvider', 'llmModel', 'llmInputTokens', 'llmOutputTokens', 'llmTokens', 'llmCalls', 'elevenlabsCharacters'] as const) {
     if (input[field] !== undefined) usage[field] = input[field];
   }
   const readRate = (name: string) => {
@@ -720,22 +738,40 @@ export async function updateGenerationUsage(input: {
   const inputRate = readRate('GEMINI_INPUT_USD_PER_MILLION_TOKENS');
   const outputRate = readRate('GEMINI_OUTPUT_USD_PER_MILLION_TOKENS');
   const speechRate = readRate('ELEVENLABS_USD_PER_1000_CHARACTERS');
-  const inputTokens = usage.geminiInputTokens;
-  const outputTokens = usage.geminiOutputTokens;
   const characters = usage.elevenlabsCharacters;
-  const complete = inputRate !== null && outputRate !== null && speechRate !== null
-    && typeof inputTokens === 'number' && Number.isFinite(inputTokens)
-    && typeof outputTokens === 'number' && Number.isFinite(outputTokens)
+  const llmCalls = Array.isArray(usage.llmCalls) ? usage.llmCalls as Array<{ provider?: unknown; model?: unknown; inputTokens?: unknown; outputTokens?: unknown; usageComplete?: unknown }> : [];
+  let llmCost = 0;
+  let llmCostComplete = llmCalls.length > 0;
+  for (const call of llmCalls) {
+    if (call.provider === 'openrouter' && typeof call.model === 'string' && call.model.endsWith(':free')) continue;
+    if (call.provider !== 'gemini' || inputRate === null || outputRate === null
+      || typeof call.inputTokens !== 'number' || !Number.isFinite(call.inputTokens)
+      || typeof call.outputTokens !== 'number' || !Number.isFinite(call.outputTokens)
+      || call.usageComplete === false) {
+      llmCostComplete = false;
+      continue;
+    }
+    llmCost += call.inputTokens * inputRate / 1_000_000 + call.outputTokens * outputRate / 1_000_000;
+  }
+  if (llmCalls.length === 0 && typeof usage.geminiInputTokens === 'number' && typeof usage.geminiOutputTokens === 'number'
+    && inputRate !== null && outputRate !== null) {
+    llmCost = usage.geminiInputTokens * inputRate / 1_000_000 + usage.geminiOutputTokens * outputRate / 1_000_000;
+    llmCostComplete = true;
+  }
+  const complete = llmCostComplete && speechRate !== null
     && typeof characters === 'number' && Number.isFinite(characters);
   const estimatedCost = complete
-    ? Math.round((Number(inputTokens) * inputRate / 1_000_000 + Number(outputTokens) * outputRate / 1_000_000 + Number(characters) * speechRate / 1_000) * 1e8) / 1e8
+    ? Math.round((llmCost + Number(characters) * Number(speechRate) / 1_000) * 1e8) / 1e8
     : null;
 
   const set: Record<string, unknown> = {
     updatedAt: new Date(),
-    'usage.geminiInputTokens': usage.geminiInputTokens ?? null,
-    'usage.geminiOutputTokens': usage.geminiOutputTokens ?? null,
-    'usage.geminiTokens': usage.geminiTokens ?? null,
+    'usage.llmProvider': usage.llmProvider ?? null,
+    'usage.llmModel': usage.llmModel ?? null,
+    'usage.llmInputTokens': usage.llmInputTokens ?? null,
+    'usage.llmOutputTokens': usage.llmOutputTokens ?? null,
+    'usage.llmTokens': usage.llmTokens ?? null,
+    'usage.llmCalls': usage.llmCalls ?? [],
     'usage.elevenlabsCharacters': usage.elevenlabsCharacters ?? null,
     'usage.estimatedCost': estimatedCost,
     'usage.currency': complete ? 'USD' : null,
@@ -745,7 +781,7 @@ export async function updateGenerationUsage(input: {
   await jobs.updateOne(filter, { $set: set });
 }
 
-export async function beginGeminiUsageEvent(input: {
+export async function beginLlmUsageEvent(input: {
   workspaceId: string;
   requestId: string;
   sourceType: 'prompt_refinement' | 'script_preview';
@@ -758,15 +794,18 @@ export async function beginGeminiUsageEvent(input: {
     sourceJobId: eventId,
     sourceType: input.sourceType,
     sourceRequestId: input.requestId,
-    provider: 'gemini',
+    provider: 'llm',
     model: input.model,
     createdAt: new Date(),
     status: 'pending',
     mode: input.sourceType,
     usage: {
-      geminiInputTokens: null,
-      geminiOutputTokens: null,
-      geminiTokens: null,
+      llmProvider: null,
+      llmModel: input.model,
+      llmInputTokens: null,
+      llmOutputTokens: null,
+      llmTokens: null,
+      llmCalls: [],
       elevenlabsCharacters: 0,
       estimatedCost: null,
       currency: null,
@@ -776,16 +815,21 @@ export async function beginGeminiUsageEvent(input: {
   return eventId.toHexString();
 }
 
-export async function finalizeGeminiUsageEvent(input: {
+export async function finalizeLlmUsageEvent(input: {
   workspaceId: string;
   eventId: string;
   status: 'succeeded' | 'failed';
-  geminiInputTokens: number | null;
-  geminiOutputTokens: number | null;
-  geminiTokens: number | null;
-  usageComplete?: boolean;
+  usage?: {
+    llmProvider: string | null;
+    llmModel: string | null;
+    llmInputTokens: number | null;
+    llmOutputTokens: number | null;
+    llmTokens: number | null;
+    llmCalls: Array<{ provider: string; model: string; inputTokens: number | null; outputTokens: number | null; totalTokens: number | null; usageComplete: boolean }>;
+    usageComplete: boolean;
+  };
 }) {
-  if (!ObjectId.isValid(input.eventId)) throw new Error('Invalid Gemini usage event identifier.');
+  if (!ObjectId.isValid(input.eventId)) throw new Error('Invalid LLM usage event identifier.');
   const readRate = (name: string) => {
     const value = process.env[name]?.trim() || '';
     if (!value) return null;
@@ -794,29 +838,41 @@ export async function finalizeGeminiUsageEvent(input: {
   };
   const inputRate = readRate('GEMINI_INPUT_USD_PER_MILLION_TOKENS');
   const outputRate = readRate('GEMINI_OUTPUT_USD_PER_MILLION_TOKENS');
-  const inputTokens = input.geminiInputTokens;
-  const outputTokens = input.geminiOutputTokens;
-  const complete = input.usageComplete !== false && inputRate !== null && outputRate !== null
-    && typeof inputTokens === 'number' && Number.isFinite(inputTokens)
-    && typeof outputTokens === 'number' && Number.isFinite(outputTokens);
+  const calls = input.usage?.llmCalls || [];
+  let estimatedCostValue = 0;
+  let complete = calls.length > 0;
+  for (const call of calls) {
+    if (call.provider === 'openrouter' && call.model.endsWith(':free')) continue;
+    if (call.provider !== 'gemini' || inputRate === null || outputRate === null
+      || typeof call.inputTokens !== 'number' || typeof call.outputTokens !== 'number' || !call.usageComplete) {
+      complete = false;
+      continue;
+    }
+    estimatedCostValue += call.inputTokens * inputRate / 1_000_000 + call.outputTokens * outputRate / 1_000_000;
+  }
   const estimatedCost = complete
-    ? Math.round((Number(inputTokens) * inputRate / 1_000_000 + Number(outputTokens) * outputRate / 1_000_000) * 1e8) / 1e8
+    ? Math.round(estimatedCostValue * 1e8) / 1e8
     : null;
   const db = await getMongoDb();
   const result = await db.collection('usage_events').updateOne(
-    { _id: toObjectId(input.eventId), workspaceId: toObjectId(input.workspaceId), provider: 'gemini' },
+    { _id: toObjectId(input.eventId), workspaceId: toObjectId(input.workspaceId), provider: 'llm' },
     { $set: {
       status: input.status,
       updatedAt: new Date(),
-      'usage.geminiInputTokens': inputTokens,
-      'usage.geminiOutputTokens': outputTokens,
-      'usage.geminiTokens': input.geminiTokens,
+      provider: input.usage?.llmProvider || 'llm',
+      model: input.usage?.llmModel || null,
+      'usage.llmProvider': input.usage?.llmProvider || null,
+      'usage.llmModel': input.usage?.llmModel || null,
+      'usage.llmInputTokens': input.usage?.llmInputTokens ?? null,
+      'usage.llmOutputTokens': input.usage?.llmOutputTokens ?? null,
+      'usage.llmTokens': input.usage?.llmTokens ?? null,
+      'usage.llmCalls': calls,
       'usage.estimatedCost': estimatedCost,
       'usage.currency': complete ? 'USD' : null,
       'usage.costEstimateComplete': complete,
     } },
   );
-  if (!result.matchedCount) throw new Error('The reserved Gemini usage event could not be finalized.');
+  if (!result.matchedCount) throw new Error('The reserved LLM usage event could not be finalized.');
 }
 
 export type LocalMediaInput = {
@@ -1964,6 +2020,12 @@ export async function deleteWorkspaceReel(workspaceIdValue: string, reelIdValue:
         status: job.status,
         mode: job.mode === 'render_only' ? 'render_only' : 'full',
         usage: {
+          llmProvider: job.usage?.llmProvider ?? null,
+          llmModel: job.usage?.llmModel ?? null,
+          llmInputTokens: job.usage?.llmInputTokens ?? null,
+          llmOutputTokens: job.usage?.llmOutputTokens ?? null,
+          llmTokens: job.usage?.llmTokens ?? job.usage?.geminiTokens ?? null,
+          llmCalls: job.usage?.llmCalls ?? [],
           geminiInputTokens: job.usage?.geminiInputTokens ?? null,
           geminiOutputTokens: job.usage?.geminiOutputTokens ?? null,
           geminiTokens: job.usage?.geminiTokens ?? null,

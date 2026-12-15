@@ -1,4 +1,5 @@
-import type { ReelPlan, ReelScene, VisualType } from './types';
+import type { LlmUsage, ReelPlan, ReelScene, VisualType } from './types';
+import { emptyLlmUsage, mergeLlmUsage, requestStructuredJson, LlmProviderError } from './llm';
 
 const DEFAULT_WORDS_PER_MINUTE = 141;
 const MIN_ESTIMATED_SECONDS = 72;
@@ -8,10 +9,6 @@ const MAX_ACCEPTED_SECONDS = 90;
 const MAX_PLAN_ATTEMPTS = 2;
 
 const visualTypes: VisualType[] = ['process', 'cycle', 'compare', 'concept'];
-
-function parseJson(text: string): unknown {
-  return JSON.parse(text.trim());
-}
 
 function isScene(value: unknown): value is ReelScene {
   if (!value || typeof value !== 'object') return false;
@@ -68,76 +65,49 @@ function buildPrompt(
   return lines.join('\n');
 }
 
-async function requestPlan(apiKey: string, model: string, prompt: string): Promise<{
-  plan: Partial<ReelPlan>;
-  usage: { promptTokenCount: number | null; candidatesTokenCount: number | null };
-}> {
-  const url = 'https://generativelanguage.googleapis.com/v1beta/models/'
-    + encodeURIComponent(model)
-    + ':generateContent?key='
-    + encodeURIComponent(apiKey);
-
-  const response = await fetch(url, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
-      contents: [{ role: 'user', parts: [{ text: prompt }] }],
-      generationConfig: {
-        responseMimeType: 'application/json',
-        responseJsonSchema: {
-          type: 'object',
-          properties: {
-            title: { type: 'string' },
-            script: { type: 'string' },
-            scenes: {
-              type: 'array',
-              items: {
-                type: 'object',
-                properties: {
-                  heading: { type: 'string' },
-                  narration: { type: 'string' },
-                  onScreenText: { type: 'string' },
-                  visualType: { type: 'string', enum: ['process', 'cycle', 'compare', 'concept'] },
-                  visualLabels: { type: 'array', items: { type: 'string' } },
-                },
-                required: ['heading', 'narration', 'onScreenText', 'visualType', 'visualLabels'],
-              },
+async function requestPlan(model: string, prompt: string): Promise<{ plan: Partial<ReelPlan>; usage: LlmUsage }> {
+  const result = await requestStructuredJson({
+    prompt,
+    geminiModel: model,
+    schema: {
+      type: 'object',
+      properties: {
+        title: { type: 'string' },
+        script: { type: 'string' },
+        scenes: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              heading: { type: 'string' },
+              narration: { type: 'string' },
+              onScreenText: { type: 'string' },
+              visualType: { type: 'string', enum: ['process', 'cycle', 'compare', 'concept'] },
+              visualLabels: { type: 'array', items: { type: 'string' } },
             },
+            required: ['heading', 'narration', 'onScreenText', 'visualType', 'visualLabels'],
           },
-          required: ['title', 'script', 'scenes'],
         },
-        temperature: 0.5,
       },
-    }),
-    signal: AbortSignal.timeout(90_000),
-  });
-
-  if (!response.ok) {
-    const detail = await response.text();
-    throw new Error('Gemini request failed (' + response.status + '): ' + detail.slice(0, 500));
-  }
-
-  const payload = await response.json() as {
-    candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-    usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number };
-  };
-  const responseText = payload.candidates?.[0]?.content?.parts?.map((part) => part.text || '').join('');
-  if (!responseText) throw new Error('Gemini returned an empty script. Try the prompt again.');
-  return {
-    plan: parseJson(responseText) as Partial<ReelPlan>,
-    usage: {
-      promptTokenCount: Number.isFinite(payload.usageMetadata?.promptTokenCount) ? Number(payload.usageMetadata?.promptTokenCount) : null,
-      candidatesTokenCount: Number.isFinite(payload.usageMetadata?.candidatesTokenCount) ? Number(payload.usageMetadata?.candidatesTokenCount) : null,
+      required: ['title', 'script', 'scenes'],
     },
-  };
+    temperature: 0.5,
+    maxOutputTokens: 4096,
+    timeoutMs: 90_000,
+    validate(value) {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('The model did not return a JSON object.');
+      const plan = value as Partial<ReelPlan>;
+      if (typeof plan.title !== 'string' || typeof plan.script !== 'string'
+        || !Array.isArray(plan.scenes) || plan.scenes.length < 3 || !plan.scenes.every(isScene)) {
+        throw new Error('The model returned a script in an unexpected format.');
+      }
+      return plan;
+    },
+  });
+  return { plan: result.value, usage: result.usage };
 }
 
-export type GeminiTokenUsage = {
-  geminiInputTokens: number | null;
-  geminiOutputTokens: number | null;
-  geminiTokens: number | null;
-  usageComplete?: boolean;
-};
+export type GeminiTokenUsage = LlmUsage;
 
 export type ReelPromptRefinement = {
   message: string;
@@ -153,24 +123,7 @@ export class GeminiPromptRefinementError extends Error {
 }
 
 function emptyGeminiTokenUsage(): GeminiTokenUsage {
-  return { geminiInputTokens: null, geminiOutputTokens: null, geminiTokens: null, usageComplete: false };
-}
-
-function readGeminiTokenUsage(value: unknown): GeminiTokenUsage {
-  if (!value || typeof value !== 'object') return emptyGeminiTokenUsage();
-  const metadata = value as Record<string, unknown>;
-  const readCount = (candidate: unknown) => typeof candidate === 'number' && Number.isFinite(candidate) && candidate >= 0
-    ? Math.floor(candidate)
-    : null;
-  const inputTokens = readCount(metadata.promptTokenCount);
-  const outputTokens = readCount(metadata.candidatesTokenCount);
-  const totalTokens = readCount(metadata.totalTokenCount);
-  return {
-    geminiInputTokens: inputTokens,
-    geminiOutputTokens: outputTokens,
-    geminiTokens: totalTokens ?? (inputTokens !== null && outputTokens !== null ? inputTokens + outputTokens : null),
-    usageComplete: inputTokens !== null && outputTokens !== null,
-  };
+  return emptyLlmUsage();
 }
 
 export async function refineReelPrompt(input: {
@@ -180,9 +133,6 @@ export async function refineReelPrompt(input: {
   currentPrompt?: string;
   instruction?: string;
 }): Promise<ReelPromptRefinement> {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) throw new Error('GEMINI_API_KEY is missing. Add it to reel-studio/.env.local.');
-
   const model = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
   const prompt = [
     'You are a thoughtful prompt editor for an educational vertical Reel creator used by Indian educators and students.',
@@ -204,81 +154,39 @@ export async function refineReelPrompt(input: {
     'Return JSON with exactly two string fields: "message" (a brief, conversational note on what you drafted or changed) and "prompt" (the updated ready-to-use prompt).',
   ].join('\n');
 
-  const url = 'https://generativelanguage.googleapis.com/v1beta/models/'
-    + encodeURIComponent(model)
-    + ':generateContent?key='
-    + encodeURIComponent(apiKey);
-  let response: Response;
   try {
-    response = await fetch(url, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        contents: [{ role: 'user', parts: [{ text: prompt }] }],
-        generationConfig: {
-          responseMimeType: 'application/json',
-          responseJsonSchema: {
-            type: 'object',
-            properties: {
-              message: { type: 'string' },
-              prompt: { type: 'string' },
-            },
-            required: ['message', 'prompt'],
-          },
-          maxOutputTokens: 512,
-          temperature: 0.55,
-        },
-      }),
-      signal: AbortSignal.timeout(45_000),
+    const result = await requestStructuredJson({
+      prompt,
+      geminiModel: model,
+      schema: {
+        type: 'object',
+        properties: { message: { type: 'string' }, prompt: { type: 'string' } },
+        required: ['message', 'prompt'],
+      },
+      maxOutputTokens: 512,
+      temperature: 0.55,
+      timeoutMs: 45_000,
+      validate(value) {
+        if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid prompt response shape.');
+        const candidate = value as Partial<ReelPromptRefinement>;
+        const message = typeof candidate.message === 'string' ? candidate.message.trim() : '';
+        const refinedPrompt = typeof candidate.prompt === 'string' ? candidate.prompt.trim() : '';
+        if (!message || message.length > 400 || refinedPrompt.length < 4 || refinedPrompt.length > 800) {
+          throw new Error('The model returned an invalid refined prompt.');
+        }
+        return { message, prompt: refinedPrompt };
+      },
     });
-  } catch {
-    throw new GeminiPromptRefinementError('Gemini prompt refinement request failed or timed out.', emptyGeminiTokenUsage());
-  }
-
-  if (!response.ok) {
-    const detail = await response.text().catch(() => '');
+    return { ...result.value, usage: result.usage };
+  } catch (error) {
     throw new GeminiPromptRefinementError(
-      'Gemini prompt refinement failed (' + response.status + '): ' + detail.slice(0, 500),
-      emptyGeminiTokenUsage(),
+      error instanceof Error ? error.message : 'No configured language model could refine the prompt.',
+      error instanceof LlmProviderError ? error.usage : emptyGeminiTokenUsage(),
     );
   }
-
-  let payload: {
-    candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-    usageMetadata?: Record<string, unknown>;
-  };
-  try {
-    const decoded: unknown = await response.json();
-    if (!decoded || typeof decoded !== 'object' || Array.isArray(decoded)) {
-      throw new Error('Invalid provider response shape.');
-    }
-    payload = decoded as typeof payload;
-  } catch {
-    throw new GeminiPromptRefinementError('Gemini returned an unreadable prompt refinement response.', emptyGeminiTokenUsage());
-  }
-  const usage = readGeminiTokenUsage(payload.usageMetadata);
-  const responseText = payload.candidates?.[0]?.content?.parts?.map((part) => part.text || '').join('');
-  if (!responseText) throw new GeminiPromptRefinementError('Gemini returned an empty prompt refinement.', usage);
-
-  let value: Partial<ReelPromptRefinement>;
-  try {
-    const decoded: unknown = parseJson(responseText);
-    if (!decoded || typeof decoded !== 'object' || Array.isArray(decoded)) {
-      throw new Error('Invalid prompt response shape.');
-    }
-    value = decoded as Partial<ReelPromptRefinement>;
-  } catch {
-    throw new GeminiPromptRefinementError('Gemini returned an invalid prompt refinement response.', usage);
-  }
-  const message = typeof value.message === 'string' ? value.message.trim() : '';
-  const refinedPrompt = typeof value.prompt === 'string' ? value.prompt.trim() : '';
-  if (!message || message.length > 400 || refinedPrompt.length < 4 || refinedPrompt.length > 800) {
-    throw new GeminiPromptRefinementError('Gemini returned an invalid refined prompt.', usage);
-  }
-  return { message, prompt: refinedPrompt, usage };
 }
 export class GeminiPlanGenerationError extends Error {
-  constructor(message: string, readonly usage: GeminiTokenUsage) {
+  constructor(message: string, readonly usage: GeminiTokenUsage, readonly providerUnavailable = false) {
     super(message);
     this.name = 'GeminiPlanGenerationError';
   }
@@ -291,9 +199,6 @@ export async function createReelPlan(
   configuredWordsPerMinute = DEFAULT_WORDS_PER_MINUTE,
   revisionInstructions?: string,
 ): Promise<ReelPlan> {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) throw new Error('GEMINI_API_KEY is missing. Add it to reel-studio/.env.local.');
-
   const model = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
   const wordsPerMinute = Number.isFinite(configuredWordsPerMinute)
     && configuredWordsPerMinute >= 80
@@ -303,40 +208,28 @@ export async function createReelPlan(
   const minWords = Math.ceil((wordsPerMinute * MIN_ESTIMATED_SECONDS) / 60);
   const maxWords = Math.floor((wordsPerMinute * MAX_ESTIMATED_SECONDS) / 60);
   let correction = '';
-  let geminiInputTokens = 0;
-  let geminiOutputTokens = 0;
-  let hasCompleteUsage = true;
-  let hasAnyUsage = false;
-  const usageSnapshot = (complete = hasCompleteUsage): GeminiTokenUsage => ({
-    geminiInputTokens: hasAnyUsage ? geminiInputTokens : null,
-    geminiOutputTokens: hasAnyUsage ? geminiOutputTokens : null,
-    geminiTokens: hasAnyUsage ? geminiInputTokens + geminiOutputTokens : null,
-    usageComplete: complete && hasCompleteUsage,
-  });
+  const llmUsages: LlmUsage[] = [];
+  const usageSnapshot = (complete = true): GeminiTokenUsage => {
+    const usage = mergeLlmUsage(llmUsages);
+    return { ...usage, usageComplete: complete && usage.usageComplete };
+  };
 
   for (let attempt = 1; attempt <= MAX_PLAN_ATTEMPTS; attempt += 1) {
     const prompt = buildPrompt(topic, audience, tone, minWords, maxWords, wordsPerMinute, correction, revisionInstructions);
     let response: Awaited<ReturnType<typeof requestPlan>>;
     try {
-      response = await requestPlan(apiKey, model, prompt);
+      response = await requestPlan(model, prompt);
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Gemini could not create a script.';
-      throw new GeminiPlanGenerationError(message, usageSnapshot(false));
+      if (error instanceof LlmProviderError) llmUsages.push(error.usage);
+      const message = error instanceof Error ? error.message : 'No configured language model could create a script.';
+      throw new GeminiPlanGenerationError(message, usageSnapshot(false), true);
     }
     const value = response.plan;
-    if (response.usage.promptTokenCount === null || response.usage.candidatesTokenCount === null) hasCompleteUsage = false;
-    if (response.usage.promptTokenCount !== null) {
-      geminiInputTokens += response.usage.promptTokenCount;
-      hasAnyUsage = true;
-    }
-    if (response.usage.candidatesTokenCount !== null) {
-      geminiOutputTokens += response.usage.candidatesTokenCount;
-      hasAnyUsage = true;
-    }
+    llmUsages.push(response.usage);
 
     if (typeof value.title !== 'string' || typeof value.script !== 'string'
       || !Array.isArray(value.scenes) || value.scenes.length < 3 || !value.scenes.every(isScene)) {
-      throw new GeminiPlanGenerationError('Gemini returned a script in an unexpected format. Try again.', usageSnapshot());
+      throw new GeminiPlanGenerationError('The model returned a script in an unexpected format. Try again.', usageSnapshot());
     }
 
     const sceneScript = value.scenes.map((scene) => scene.narration.trim()).join(' ');
@@ -360,19 +253,13 @@ export async function createReelPlan(
           attempts: attempt,
           checkedAt: new Date(),
         },
-        ...(hasCompleteUsage ? {
-          usage: {
-            geminiInputTokens,
-            geminiOutputTokens,
-            geminiTokens: geminiInputTokens + geminiOutputTokens,
-          },
-        } : {}),
+        usage: usageSnapshot(),
       };
     }
 
     if (attempt === MAX_PLAN_ATTEMPTS) {
       throw new GeminiPlanGenerationError(
-        'Gemini produced ' + wordCount + ' spoken words after ' + MAX_PLAN_ATTEMPTS
+        'The model produced ' + wordCount + ' spoken words after ' + MAX_PLAN_ATTEMPTS
         + ' drafts (' + estimatedDurationSeconds + ' seconds estimated); it did not meet the preferred '
         + minWords + ' to ' + maxWords + ' words or the 60–90 second acceptance window'
         + '. ElevenLabs was not called, so no voiceover credits were used.',
@@ -385,5 +272,5 @@ export async function createReelPlan(
       + ' spoken words while keeping the facts accurate and the narration concise.';
   }
 
-  throw new GeminiPlanGenerationError('Gemini could not create a script within the target duration range.', usageSnapshot());
+  throw new GeminiPlanGenerationError('The model could not create a script within the target duration range.', usageSnapshot());
 }
