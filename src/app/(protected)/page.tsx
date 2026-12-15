@@ -7,7 +7,7 @@ import { loadAccountPreferences } from '@/lib/legacy-preference-migration';
 
 type Voice = { voice_id: string; name: string; labels?: Record<string, string> };
 type Reel = SavedProject;
-type GenerationPayload = { topic: string; generationPrompt?: string; planPreviewId?: string; voiceId: string; audience: string; tone: string };
+type GenerationPayload = { topic: string; generationPrompt?: string; planPreviewId?: string; mode?: 'ai' | 'manual'; voiceId: string; audience: string; tone: string };
 type ScriptPreview = {
   previewId: string;
   expiresAt: string;
@@ -15,6 +15,7 @@ type ScriptPreview = {
   generationPrompt: string;
   audience: string;
   tone: string;
+  mode: 'ai' | 'manual';
   preview: {
     title: string;
     script: string;
@@ -32,6 +33,7 @@ function isScriptPreview(value: unknown): value is ScriptPreview {
     && typeof preview.expiresAt === 'string'
     && typeof preview.topic === 'string' && typeof preview.generationPrompt === 'string'
     && typeof preview.audience === 'string' && typeof preview.tone === 'string'
+    && (preview.mode === 'ai' || preview.mode === 'manual')
     && !!preview.preview && typeof preview.preview.title === 'string' && typeof preview.preview.script === 'string'
     && Array.isArray(preview.preview.scenes)
     && preview.preview.scenes.every((scene) => scene && typeof scene.heading === 'string' && typeof scene.narration === 'string' && typeof scene.onScreenText === 'string')
@@ -80,6 +82,7 @@ function readPendingGeneration(): PendingGeneration | null {
     if (typeof value.idempotencyKey !== 'string' || value.idempotencyKey.length < 16 || value.idempotencyKey.length > 128
       || !payload || typeof payload.topic !== 'string' || typeof payload.voiceId !== 'string'
       || typeof payload.audience !== 'string' || typeof payload.tone !== 'string'
+      || (payload.mode !== undefined && payload.mode !== 'ai' && payload.mode !== 'manual')
       || (payload.planPreviewId !== undefined && (typeof payload.planPreviewId !== 'string' || !/^[0-9a-f]{24}$/i.test(payload.planPreviewId)))
       || (jobId !== undefined && (typeof jobId !== 'string' || !/^[0-9a-f]{24}$/i.test(jobId)))) {
       sessionStorage.removeItem(pendingGenerationStorageKey());
@@ -131,6 +134,11 @@ function SolarIllustration() {
 
 export default function Home() {
   const [topic, setTopic] = useState('Explain how solar panels work to a Class 10 student');
+  const [generationMode, setGenerationMode] = useState<'ai' | 'manual'>('ai');
+  const [manualScript, setManualScript] = useState('');
+  const [manualVisualPrompt, setManualVisualPrompt] = useState('');
+  const [manualVisualType, setManualVisualType] = useState<'process' | 'cycle' | 'compare' | 'concept'>('concept');
+  const [estimatedWordsPerMinute, setEstimatedWordsPerMinute] = useState<number | null>(null);
   const [workingPrompt, setWorkingPrompt] = useState('');
   const [promptMessages, setPromptMessages] = useState<PromptMessage[]>([]);
   const [promptFeedback, setPromptFeedback] = useState('');
@@ -161,6 +169,14 @@ export default function Home() {
       setRetryingSameGeneration(true);
       setPendingJobId(pending.jobId || null);
       setTopic(pending.payload.topic);
+      const pendingMode = pending.payload.mode || pending.scriptPreview?.mode || 'ai';
+      setGenerationMode(pendingMode);
+      if (pendingMode === 'manual' && pending.scriptPreview) {
+        setManualScript(pending.scriptPreview.preview.script);
+        setManualVisualPrompt(pending.scriptPreview.generationPrompt === pending.payload.topic ? '' : pending.scriptPreview.generationPrompt);
+        const firstSceneType = pending.scriptPreview.preview.scenes[0]?.visualType;
+        if (firstSceneType === 'process' || firstSceneType === 'cycle' || firstSceneType === 'compare' || firstSceneType === 'concept') setManualVisualType(firstSceneType);
+      }
       setWorkingPrompt(pending.payload.generationPrompt || pending.payload.topic);
       setPromptFinalized(true);
       setPromptMessages([{ id: 'restored-final-prompt', role: 'assistant', content: 'This approved prompt is saved with your pending generation. Retrying will use the same request.' }]);
@@ -170,9 +186,16 @@ export default function Home() {
       setScriptPreview(pending.scriptPreview || null);
       setStatus('A previous request may still be running. Retrying will reuse the same generation.');
     } else if (savedPreview) {
+      setGenerationMode(savedPreview.mode);
       setScriptPreview(savedPreview);
       setTopic(savedPreview.topic);
       setWorkingPrompt(savedPreview.generationPrompt);
+      if (savedPreview.mode === 'manual') {
+        setManualScript(savedPreview.preview.script);
+        setManualVisualPrompt(savedPreview.generationPrompt === savedPreview.topic ? '' : savedPreview.generationPrompt);
+        const firstSceneType = savedPreview.preview.scenes[0]?.visualType;
+        if (firstSceneType === 'process' || firstSceneType === 'cycle' || firstSceneType === 'compare' || firstSceneType === 'concept') setManualVisualType(firstSceneType);
+      }
       setPromptFinalized(true);
       setAudience(savedPreview.audience);
       setTone(savedPreview.tone);
@@ -185,6 +208,12 @@ export default function Home() {
         if (!voicesResponse.ok) throw new Error(voicesData.message || voicesData.error || 'Could not load voices.');
         const allVoices = voicesData.voices as Voice[];
         setVoices(allVoices);
+        if (typeof voicesData.estimatedWordsPerMinute === 'number'
+          && Number.isFinite(voicesData.estimatedWordsPerMinute)
+          && voicesData.estimatedWordsPerMinute >= 80
+          && voicesData.estimatedWordsPerMinute <= 220) {
+          setEstimatedWordsPerMinute(voicesData.estimatedWordsPerMinute);
+        }
         const preferences = await loadAccountPreferences(allVoices.map((voice) => voice.voice_id));
         if (!pending && !savedPreview) {
           setAudience(preferences.audience || DEFAULT_PREFERENCES.audience);
@@ -344,25 +373,37 @@ export default function Home() {
   }
 
   async function previewScript() {
-    if (!promptFinalized || workingPrompt.trim().length < 4) {
+    if (generationMode === 'ai' && (!promptFinalized || workingPrompt.trim().length < 4)) {
       setPromptError('Finalize the creative prompt before preparing the narration preview.');
+      return;
+    }
+    if (generationMode === 'manual' && manualScript.trim().length < 40) {
+      setPreviewError('Enter the exact narration you want spoken (at least 40 characters).');
+      return;
+    }
+    if (generationMode === 'manual' && manualVisualPrompt.trim().length > 0 && manualVisualPrompt.trim().length < 4) {
+      setPreviewError('Write at least 4 characters for the visual direction, or leave it blank.');
       return;
     }
     setPreviewBusy(true);
     setPreviewError('');
-    setStatus('Gemini is preparing your narration and storyboard. No voiceover or video will start yet.');
+    setStatus(generationMode === 'manual'
+      ? 'Checking your narration length and preparing scene cards. No language model or voiceover will be used yet.'
+      : 'Gemini is preparing your narration and storyboard. No voiceover or video will start yet.');
     try {
       const response = await fetch('/api/generate/preview', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
           topic: topic.trim(),
-          generationPrompt: workingPrompt.trim(),
+          generationPrompt: (generationMode === 'manual' ? manualVisualPrompt.trim() || topic.trim() : workingPrompt.trim()),
           audience,
           tone,
+          mode: generationMode,
+          ...(generationMode === 'manual' ? { script: manualScript, visualType: manualVisualType } : {}),
         }),
       });
-      const data = await response.json() as { previewId?: unknown; expiresAt?: unknown; topic?: unknown; generationPrompt?: unknown; audience?: unknown; tone?: unknown; preview?: unknown; message?: unknown; error?: unknown };
+      const data = await response.json() as { previewId?: unknown; expiresAt?: unknown; topic?: unknown; generationPrompt?: unknown; audience?: unknown; tone?: unknown; mode?: unknown; preview?: unknown; message?: unknown; error?: unknown };
       const received = {
         previewId: data.previewId,
         expiresAt: data.expiresAt,
@@ -370,6 +411,7 @@ export default function Home() {
         generationPrompt: data.generationPrompt,
         audience: data.audience,
         tone: data.tone,
+        mode: data.mode,
         preview: data.preview,
       };
       if (!response.ok || !isScriptPreview(received)) {
@@ -379,9 +421,11 @@ export default function Home() {
       writeScriptPreview(received);
       setReel(null);
       setError('');
-      setStatus('Review the exact narration and storyboard before generating the voiceover.');
+      setStatus(generationMode === 'manual'
+        ? 'Review your narration and the scene cards. This preview used no language model or voiceover.'
+        : 'Review the exact narration and storyboard before generating the voiceover.');
     } catch (cause) {
-      setPreviewError(cause instanceof Error ? cause.message : 'Gemini could not prepare a script preview. Try again.');
+      setPreviewError(cause instanceof Error ? cause.message : generationMode === 'manual' ? 'Could not prepare the manual script preview. Try again.' : 'Gemini could not prepare a script preview. Try again.');
       setStatus('Script preview could not be prepared.');
     } finally {
       setPreviewBusy(false);
@@ -413,7 +457,7 @@ export default function Home() {
 
   async function generate() {
     const approvedPreview = scriptPreview;
-    if (!retryingSameGeneration && (!promptFinalized || workingPrompt.trim().length < 4 || !approvedPreview || !voiceId)) {
+    if (!retryingSameGeneration && (!approvedPreview || !voiceId || (generationMode === 'ai' && (!promptFinalized || workingPrompt.trim().length < 4)))) {
       setPreviewError(!approvedPreview ? 'Prepare and review the narration preview before generating a Reel.' : !voiceId ? 'Choose a voice before generating the Reel.' : 'Review and finalize Gemini’s prompt before generating a Reel.');
       return;
     }
@@ -428,8 +472,9 @@ export default function Home() {
         idempotencyKey: crypto.randomUUID(),
         payload: {
           topic: topic.trim(),
-          generationPrompt: workingPrompt.trim(),
+          generationPrompt: approvedPreview?.generationPrompt || (generationMode === 'manual' ? manualVisualPrompt.trim() || topic.trim() : workingPrompt.trim()),
           planPreviewId: approvedPreview?.previewId,
+          mode: generationMode,
           voiceId,
           audience,
           tone,
@@ -532,12 +577,25 @@ export default function Home() {
     else void previewScript();
   }
 
+  function changeGenerationMode(mode: 'ai' | 'manual') {
+    if (mode === generationMode) return;
+    setGenerationMode(mode);
+    setPromptError('');
+    setPreviewError('');
+    clearScriptPreview();
+  }
+
+  const manualWordCount = manualScript.trim() ? manualScript.trim().split(/\s+/).length : 0;
+  const manualEstimatedDuration = estimatedWordsPerMinute
+    ? Math.round((manualWordCount / estimatedWordsPerMinute) * 60)
+    : null;
+
   return (
     <>
       <section className="page-intro">
         <div className="eyebrow">EDUCATIONAL REELS</div>
         <h1>Make a lesson in minutes.</h1>
-        <p>Shape the prompt together, then create a clear, narrated Reel for your class.</p>
+        <p>Draft with AI or bring your exact narration, then create a clear, narrated Reel for your class.</p>
       </section>
 
       <div className="editor-grid">
@@ -559,6 +617,15 @@ export default function Home() {
               placeholder="For example, how do solar panels work?"
             />
 
+            <div className="generation-mode-picker" role="group" aria-label="Choose how to prepare the narration">
+              <button type="button" className={generationMode === 'ai' ? 'generation-mode-option active' : 'generation-mode-option'} onClick={() => changeGenerationMode('ai')} disabled={busy || previewBusy || retryingSameGeneration}>
+                <strong>AI-assisted</strong><span>Draft narration with Gemini</span>
+              </button>
+              <button type="button" className={generationMode === 'manual' ? 'generation-mode-option active' : 'generation-mode-option'} onClick={() => changeGenerationMode('manual')} disabled={busy || previewBusy || retryingSameGeneration}>
+                <strong>Use my script</strong><span>Skip Gemini for narration</span>
+              </button>
+            </div>
+
             <div className="settings-row">
               <div className="field-group voice-field">
                 <label htmlFor="voice">Narration voice</label>
@@ -579,7 +646,7 @@ export default function Home() {
               </div>
             </div>
 
-            <section className="prompt-workshop" aria-labelledby="prompt-workshop-title">
+            {generationMode === 'ai' ? <section className="prompt-workshop" aria-labelledby="prompt-workshop-title">
               <div className="prompt-workshop-heading">
                 <div className="prompt-workshop-mark" aria-hidden="true">✦</div>
                 <div>
@@ -685,15 +752,73 @@ export default function Home() {
               )}
 
               {promptError && <div className="error-box prompt-error" role="alert">{promptError}</div>}
-            </section>
+            </section> : <section className="prompt-workshop manual-script-workshop" aria-labelledby="manual-script-title">
+              <div className="prompt-workshop-heading">
+                <div className="prompt-workshop-mark" aria-hidden="true">✎</div>
+                <div>
+                  <span className="prompt-workshop-kicker">MANUAL NARRATION</span>
+                  <h3 id="manual-script-title">Bring your exact script</h3>
+                  <p>Your text goes directly to the selected ElevenLabs voice. Gemini and OpenRouter are skipped.</p>
+                </div>
+              </div>
+
+              <label htmlFor="manual-script">Exact narration to speak</label>
+              <textarea
+                className="manual-script-editor"
+                id="manual-script"
+                value={manualScript}
+                onChange={(event) => {
+                  setManualScript(event.target.value);
+                  clearScriptPreview();
+                }}
+                disabled={busy || previewBusy || retryingSameGeneration}
+                maxLength={10_000}
+                required
+                placeholder="Paste the complete narration exactly as you want it spoken. Aim for about 60–90 seconds."
+              />
+              <div className="manual-script-meta">
+                <span>{manualWordCount} words · {manualEstimatedDuration === null ? 'loading configured pace…' : `approx. ${manualEstimatedDuration} sec at ${estimatedWordsPerMinute} words/min`}</span>
+                <span>{manualScript.length}/10,000 characters</span>
+              </div>
+
+              <div className="manual-visual-fields">
+                <div className="field-group">
+                  <label htmlFor="manual-visual-type">Scene layout</label>
+                  <select id="manual-visual-type" value={manualVisualType} onChange={(event) => {
+                    setManualVisualType(event.target.value as typeof manualVisualType);
+                    clearScriptPreview();
+                  }} disabled={busy || previewBusy || retryingSameGeneration}>
+                    <option value="concept">Concept cards</option>
+                    <option value="process">Process flow</option>
+                    <option value="compare">Comparison</option>
+                    <option value="cycle">Cycle</option>
+                  </select>
+                </div>
+                <div className="field-group manual-visual-prompt-field">
+                  <label htmlFor="manual-visual-prompt">Visual direction <span>optional</span></label>
+                  <textarea
+                    id="manual-visual-prompt"
+                    value={manualVisualPrompt}
+                    onChange={(event) => {
+                      setManualVisualPrompt(event.target.value);
+                      clearScriptPreview();
+                    }}
+                    disabled={busy || previewBusy || retryingSameGeneration}
+                    maxLength={800}
+                    placeholder="For example: clean diagrams, warm colors, and a memorable final takeaway."
+                  />
+                </div>
+              </div>
+              <p className="manual-render-note">The current renderer makes animated portrait scene cards from your narration and selected layout. It saves your visual direction as the Reel brief; it does not create arbitrary footage or interpret free-form visual prompts.</p>
+            </section>}
 
             {scriptPreview && (
               <section className="script-preview" aria-labelledby="script-preview-title">
                 <div className="script-preview-header">
                   <div>
-                    <span className="prompt-workshop-kicker">GEMINI SCRIPT PREVIEW</span>
+                    <span className="prompt-workshop-kicker">{scriptPreview.mode === 'manual' ? 'MANUAL SCRIPT PREVIEW' : 'GEMINI SCRIPT PREVIEW'}</span>
                     <h3 id="script-preview-title">Review exactly what will be narrated</h3>
-                    <p>This approved script and scene plan are saved and will be used as-is. ElevenLabs and video rendering start only after you continue.</p>
+                    <p>{scriptPreview.mode === 'manual' ? 'Your narration is used as supplied. No language model was called for this preview. ElevenLabs and video rendering start only after you continue.' : 'This approved script and scene plan are saved and will be used as-is. ElevenLabs and video rendering start only after you continue.'}</p>
                   </div>
                   <span className="script-duration-chip">~{Math.round(scriptPreview.preview.preflight.estimatedDurationSeconds)} sec</span>
                 </div>
@@ -703,8 +828,8 @@ export default function Home() {
                   <span>Target 60–90 sec</span>
                 </div>
                 <div className="script-preview-brief">
-                  <strong>Creative prompt used</strong>
-                  <p>{workingPrompt}</p>
+                  <strong>{scriptPreview.mode === 'manual' ? 'Visual direction / brief' : 'Creative prompt used'}</strong>
+                  <p>{scriptPreview.generationPrompt}</p>
                 </div>
                 <div className="script-preview-copy">
                   <div className="script-preview-copy-heading"><strong>Exact narration</strong><span>This text is sent to voiceover</span></div>
@@ -723,7 +848,7 @@ export default function Home() {
                 </div>
                 {previewError && <div className="error-box prompt-error" role="alert">{previewError}</div>}
                 <div className="script-preview-actions">
-                  <button className="prompt-reset-button" type="button" onClick={() => { setPromptFinalized(false); clearScriptPreview(); }} disabled={busy || previewBusy || retryingSameGeneration}>Edit creative prompt</button>
+                  <button className="prompt-reset-button" type="button" onClick={() => { setPromptFinalized(false); clearScriptPreview(); }} disabled={busy || previewBusy || retryingSameGeneration}>{scriptPreview.mode === 'manual' ? 'Edit script & visuals' : 'Edit creative prompt'}</button>
                   <button className="secondary-button" type="button" onClick={() => void previewScript()} disabled={busy || previewBusy || retryingSameGeneration}>
                     {previewBusy ? 'Preparing…' : 'Generate a fresh preview'}
                   </button>
@@ -734,11 +859,11 @@ export default function Home() {
 
             <div className="generation-note">
               <span className="note-icon" aria-hidden="true">i</span>
-              <span>{retryingSameGeneration ? 'Retrying uses the saved script preview and request key to avoid duplicate generation.' : scriptPreview ? 'The approved script is ready. Continuing starts the selected voiceover and video rendering.' : promptFinalized ? 'Next, Gemini prepares the exact narration and storyboard. No voiceover or video starts during this preview.' : 'Review and finalize the creative prompt first.'}</span>
+              <span>{retryingSameGeneration ? 'Retrying uses the saved script preview and request key to avoid duplicate generation.' : scriptPreview ? 'The approved script is ready. Continuing starts the selected voiceover and video rendering.' : generationMode === 'manual' ? 'Check the narration duration and scene layout before using any ElevenLabs credits.' : promptFinalized ? 'Next, Gemini prepares the exact narration and storyboard. No voiceover or video starts during this preview.' : 'Review and finalize the creative prompt first.'}</span>
             </div>
 
-            <button className="generate-button" type="submit" disabled={busy || previewBusy || Boolean(pendingJobId) || (!retryingSameGeneration && (!promptFinalized || (scriptPreview ? !voiceId : workingPrompt.trim().length < 4)))}>
-              <span>{busy ? 'Queueing your Reel…' : previewBusy ? 'Preparing narration preview…' : pendingJobId ? 'Generation in progress' : retryingSameGeneration ? 'Retry same generation' : scriptPreview ? voiceId ? 'Generate Reel from this script' : 'Choose a voice to continue' : promptFinalized ? 'Preview narration & scenes' : 'Finalize your prompt to continue'}</span>
+            <button className="generate-button" type="submit" disabled={busy || previewBusy || Boolean(pendingJobId) || (!retryingSameGeneration && (scriptPreview ? !voiceId : generationMode === 'manual' ? manualScript.trim().length < 40 : (!promptFinalized || workingPrompt.trim().length < 4)))}>
+              <span>{busy ? 'Queueing your Reel…' : previewBusy ? 'Preparing narration preview…' : pendingJobId ? 'Generation in progress' : retryingSameGeneration ? 'Retry same generation' : scriptPreview ? voiceId ? 'Generate Reel from this script' : 'Choose a voice to continue' : generationMode === 'manual' ? 'Check my script & scenes' : promptFinalized ? 'Preview narration & scenes' : 'Finalize your prompt to continue'}</span>
               {busy || previewBusy ? <span className="spinner" aria-hidden="true" /> : <span aria-hidden="true">↑</span>}
             </button>
             {retryingSameGeneration && pendingJobId && (

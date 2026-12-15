@@ -1,9 +1,11 @@
 import { NextResponse } from 'next/server';
 import { createReelPlan, GeminiPlanGenerationError } from '@/lib/gemini';
+import { createManualReelPlan, getEstimatedWordsPerMinute } from '@/lib/manual-plan';
 import { beginLlmUsageEvent, createWorkspacePlanPreview, finalizeLlmUsageEvent } from '@/lib/reel-repository';
 import { createRequestId, logApiFailure } from '@/lib/observability';
 import { checkWorkspaceRateLimit, workspaceRateLimitResponse } from '@/lib/rate-limit';
 import { getWorkspaceAccess, hasTrustedRequestOrigin, workspaceAccessError } from '@/lib/workspace';
+import type { VisualType } from '@/lib/types';
 
 export const runtime = 'nodejs';
 
@@ -36,18 +38,67 @@ export async function POST(request: Request) {
   }
 
   const topic = typeof body.topic === 'string' ? body.topic.trim() : '';
-  const generationPrompt = typeof body.generationPrompt === 'string' ? body.generationPrompt.trim() : '';
+  const mode = body.mode === 'manual' ? 'manual' : 'ai';
+  const generationPrompt = typeof body.generationPrompt === 'string' ? body.generationPrompt.trim() : topic;
   const audience = typeof body.audience === 'string' ? body.audience.trim() : '';
   const tone = typeof body.tone === 'string' ? body.tone.trim() : '';
+  const script = typeof body.script === 'string' ? body.script : '';
+  const visualType = typeof body.visualType === 'string' ? body.visualType : 'concept';
   if (topic.length < 4 || topic.length > 800
     || generationPrompt.length < 4 || generationPrompt.length > 800
     || audience.length < 1 || audience.length > 200
-    || tone.length < 1 || tone.length > 200) {
+    || tone.length < 1 || tone.length > 200
+    || (mode === 'manual' && (script.trim().length < 40 || script.length > 10_000
+      || !['process', 'cycle', 'compare', 'concept'].includes(visualType)))) {
     return NextResponse.json({
       error: 'VALIDATION_ERROR',
-      message: 'Check the idea, finalized prompt, audience, and tone, then try again.',
+      message: mode === 'manual'
+        ? 'Check the topic, narration length, visual layout, audience, and tone, then try again.'
+        : 'Check the idea, finalized prompt, audience, and tone, then try again.',
       requestId,
     }, { status: 400 });
+  }
+
+  if (mode === 'manual') {
+    try {
+      const plan = createManualReelPlan({
+        topic,
+        script,
+        visualType: visualType as VisualType,
+        wordsPerMinute: getEstimatedWordsPerMinute(),
+      });
+      const saved = await createWorkspacePlanPreview({
+        workspaceId: access.context.workspace.id,
+        userId: access.context.user.id,
+        topic,
+        generationPrompt,
+        audience,
+        tone,
+        mode,
+        plan,
+      });
+      return NextResponse.json({
+        previewId: saved.previewId,
+        expiresAt: saved.expiresAt,
+        topic,
+        generationPrompt,
+        audience,
+        tone,
+        mode,
+        preview: { title: plan.title, script: plan.script, scenes: plan.scenes, preflight: plan.preflight },
+        requestId,
+      }, { headers: { 'cache-control': 'private, no-store' } });
+    } catch (error) {
+      if (error instanceof Error && (error.message.startsWith('This narration') || error.message.startsWith('Enter a narration'))) {
+        return NextResponse.json({ error: 'MANUAL_SCRIPT_PREFLIGHT_FAILED', message: error.message, requestId }, { status: 422 });
+      }
+      logApiFailure(requestId, '/api/generate/preview manual script', error);
+      return NextResponse.json({
+        error: 'SCRIPT_PREVIEW_UNAVAILABLE',
+        message: 'Could not save this script preview. Check the workspace database and try again.',
+        requestId,
+      }, { status: 503 });
+    }
   }
 
   const model = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
@@ -138,6 +189,7 @@ export async function POST(request: Request) {
       generationPrompt,
       audience,
       tone,
+      mode,
       plan,
     });
     return NextResponse.json({
@@ -147,6 +199,7 @@ export async function POST(request: Request) {
       generationPrompt,
       audience,
       tone,
+      mode,
       preview: { title: plan.title, script: plan.script, scenes: plan.scenes, preflight: plan.preflight },
       requestId,
     }, { headers: { 'cache-control': 'private, no-store' } });
