@@ -88,6 +88,7 @@ export async function createWorkspacePlanPreview(input: {
   generationPrompt: string;
   audience: string;
   tone: string;
+  mode?: 'ai' | 'manual';
   plan: ReelPlan;
 }) {
   await ensureReelIndexes();
@@ -104,6 +105,7 @@ export async function createWorkspacePlanPreview(input: {
     generationPrompt: input.generationPrompt,
     audience: input.audience,
     tone: input.tone,
+    mode: input.mode || 'ai',
     plan: planSnapshot,
     createdAt: now,
     expiresAt,
@@ -191,6 +193,7 @@ export async function createGenerationRecords(input: StartGenerationInput) {
       artifactIds: [],
     })),
     promptSnapshot: { topic: input.topic, generationPrompt: input.generationPrompt?.trim() || input.topic, audience: input.audience, tone: input.tone, planPreviewId: input.planPreviewId },
+    generationMode: planPreview.mode === 'manual' ? 'manual' : 'ai',
     planSnapshot: approvedPlan,
     preflight: approvedPlan.preflight,
     voiceProfileSnapshot: {
@@ -741,7 +744,7 @@ export async function updateGenerationUsage(input: {
   const characters = usage.elevenlabsCharacters;
   const llmCalls = Array.isArray(usage.llmCalls) ? usage.llmCalls as Array<{ provider?: unknown; model?: unknown; inputTokens?: unknown; outputTokens?: unknown; usageComplete?: unknown }> : [];
   let llmCost = 0;
-  let llmCostComplete = llmCalls.length > 0;
+  let llmCostComplete = job.generationMode === 'manual' || llmCalls.length > 0;
   for (const call of llmCalls) {
     if (call.provider === 'openrouter' && typeof call.model === 'string' && call.model.endsWith(':free')) continue;
     if (call.provider !== 'gemini' || inputRate === null || outputRate === null

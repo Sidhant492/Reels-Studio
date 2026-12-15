@@ -80,14 +80,6 @@ export async function POST(request: Request) {
     }, { status: 422 });
   }
 
-  if (!process.env.GEMINI_API_KEY && !process.env.OPENROUTER_API_KEY) {
-    return NextResponse.json({
-      error: 'LLM_PROVIDER_NOT_CONFIGURED',
-      message: 'Add a Gemini API key or an OpenRouter API key before generating a Reel.',
-      requestId,
-    }, { status: 503 });
-  }
-
   try {
     await verifyGenerationStorageWritable();
   } catch (error) {
