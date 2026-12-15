@@ -13,6 +13,8 @@ async function runChecked(sandbox, cmd, args, cwd = root) {
 
 const sandbox = await Sandbox.create({
   image,
+  architecture: 'arm64',
+  region: 'iad1',
   timeout: 20 * 60 * 1000,
   persistent: false,
   networkPolicy: 'allow-all',

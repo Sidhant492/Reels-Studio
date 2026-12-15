@@ -51,12 +51,16 @@ export async function renderInVercelSandbox(input: {
   const sandbox = snapshotId
     ? await Sandbox.create({
       source: { type: 'snapshot', snapshotId },
+      architecture: 'arm64',
+      region: 'iad1',
       timeout,
       persistent: false,
       networkPolicy: 'deny-all',
     })
     : await Sandbox.create({
       image: REMOTION_SANDBOX_IMAGE,
+      architecture: 'arm64',
+      region: 'iad1',
       timeout,
       persistent: false,
       networkPolicy: 'allow-all',
