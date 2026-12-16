@@ -82,6 +82,7 @@ export async function renderInVercelSandbox(input: {
         'install', '--no-audit', '--no-fund', '--no-save',
         `@remotion/renderer@${REMOTION_VERSION}`,
         `@remotion/cli@${REMOTION_VERSION}`,
+        `@remotion/effects@${REMOTION_VERSION}`,
       ], 'Installing the Remotion renderer');
       await runChecked(sandbox, 'npx', ['remotion', 'browser', 'ensure'], 'Preparing the Remotion browser');
 

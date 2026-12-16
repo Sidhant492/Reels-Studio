@@ -30,6 +30,7 @@ try {
     'install', '--no-audit', '--no-fund', '--no-save',
     `@remotion/renderer@${version}`,
     `@remotion/cli@${version}`,
+    `@remotion/effects@${version}`,
   ]);
   await runChecked(sandbox, 'npx', ['remotion', 'browser', 'ensure']);
   await sandbox.updateNetworkPolicy('deny-all');
