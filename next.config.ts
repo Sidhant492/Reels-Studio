@@ -6,6 +6,7 @@ const nextConfig: NextConfig = {
     '/api/inngest': [
       './node_modules/@remotion/studio/**/*',
       './node_modules/esbuild/node_modules/@esbuild/linux-x64/**/*',
+      './src/remotion/**/*',
     ],
   },
 };
