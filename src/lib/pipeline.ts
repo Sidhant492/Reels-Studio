@@ -2,7 +2,6 @@ import { randomUUID } from 'node:crypto';
 import { copyFile, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { bundle } from '@remotion/bundler';
-import { renderMedia, selectComposition } from '@remotion/renderer';
 import { createReelPlan } from './gemini';
 import { synthesizeSpeech } from './elevenlabs';
 import { ensurePrivateMediaStorage, getGenerationArtifactDirectory } from './media-storage';
@@ -64,9 +63,15 @@ async function renderBundledVideo(input: {
 }) {
   const serveUrl = await bundle({ entryPoint: path.join(process.cwd(), 'src', 'remotion', 'index.ts'), publicDir: input.renderPublicDir });
   if (shouldUseVercelSandbox()) {
-    await renderInVercelSandbox({ bundleDirectory: serveUrl, inputProps: input.inputProps, outputPath: input.outputPath });
+    try {
+      await renderInVercelSandbox({ bundleDirectory: serveUrl, inputProps: input.inputProps, outputPath: input.outputPath });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown sandbox error.';
+      throw new Error('Vercel Sandbox render failed: ' + message, { cause: error });
+    }
     return;
   }
+  const { renderMedia, selectComposition } = await import('@remotion/renderer');
   const composition = await selectComposition({ serveUrl, id: 'EducationalReel', inputProps: input.inputProps });
   await renderMedia({
     composition,

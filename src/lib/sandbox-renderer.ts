@@ -108,6 +108,7 @@ export async function renderInVercelSandbox(input: {
 export function shouldUseVercelSandbox() {
   const requested = process.env.REMOTION_RENDERER?.trim().toLowerCase();
   if (requested === 'sandbox') return true;
+  if (process.env.VERCEL === '1' || process.env.VERCEL_ENV) return true;
   if (requested === 'local') return false;
-  return process.env.VERCEL === '1' || process.env.NODE_ENV === 'production';
+  return process.env.NODE_ENV === 'production';
 }
