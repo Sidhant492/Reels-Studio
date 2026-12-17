@@ -23,7 +23,7 @@ type ScriptPreview = {
     preflight: { scriptWordCount: number; estimatedDurationSeconds: number; targetWordRange: { min: number; max: number } };
   };
 };
-type PendingGeneration = { idempotencyKey: string; payload: GenerationPayload; jobId?: string; scriptPreview?: ScriptPreview };
+type PendingGeneration = { idempotencyKey: string; payload: GenerationPayload; jobId?: string; dispatchFailed?: boolean; scriptPreview?: ScriptPreview };
 type PromptMessage = { id: string; role: 'assistant' | 'user'; content: string };
 
 function isScriptPreview(value: unknown): value is ScriptPreview {
@@ -79,17 +79,25 @@ function readPendingGeneration(): PendingGeneration | null {
     const value = JSON.parse(raw) as Partial<PendingGeneration>;
     const payload = value.payload;
     const jobId = value.jobId;
+    const dispatchFailed = value.dispatchFailed;
     if (typeof value.idempotencyKey !== 'string' || value.idempotencyKey.length < 16 || value.idempotencyKey.length > 128
       || !payload || typeof payload.topic !== 'string' || typeof payload.voiceId !== 'string'
       || typeof payload.audience !== 'string' || typeof payload.tone !== 'string'
       || (payload.mode !== undefined && payload.mode !== 'ai' && payload.mode !== 'manual')
       || (payload.planPreviewId !== undefined && (typeof payload.planPreviewId !== 'string' || !/^[0-9a-f]{24}$/i.test(payload.planPreviewId)))
+      || (dispatchFailed !== undefined && typeof dispatchFailed !== 'boolean')
       || (jobId !== undefined && (typeof jobId !== 'string' || !/^[0-9a-f]{24}$/i.test(jobId)))) {
       sessionStorage.removeItem(pendingGenerationStorageKey());
       return null;
     }
     const scriptPreview = isScriptPreview(value.scriptPreview) ? value.scriptPreview : undefined;
-    return { idempotencyKey: value.idempotencyKey, payload, ...(jobId ? { jobId } : {}), ...(scriptPreview ? { scriptPreview } : {}) };
+    return {
+      idempotencyKey: value.idempotencyKey,
+      payload,
+      ...(jobId ? { jobId } : {}),
+      ...(dispatchFailed !== undefined ? { dispatchFailed } : {}),
+      ...(scriptPreview ? { scriptPreview } : {}),
+    };
   } catch {
     return null;
   }
@@ -157,6 +165,7 @@ export default function Home() {
   const [cancelBusy, setCancelBusy] = useState(false);
   const [retryingSameGeneration, setRetryingSameGeneration] = useState(false);
   const [pendingJobId, setPendingJobId] = useState<string | null>(null);
+  const [dispatchRetryAvailable, setDispatchRetryAvailable] = useState(false);
   const [reel, setReel] = useState<Reel | null>(null);
   const [error, setError] = useState('');
   const pendingGenerationRef = useRef<PendingGeneration | null>(null);
@@ -168,6 +177,7 @@ export default function Home() {
       pendingGenerationRef.current = pending;
       setRetryingSameGeneration(true);
       setPendingJobId(pending.jobId || null);
+      setDispatchRetryAvailable(pending.dispatchFailed === true);
       setTopic(pending.payload.topic);
       const pendingMode = pending.payload.mode || pending.scriptPreview?.mode || 'ai';
       setGenerationMode(pendingMode);
@@ -245,9 +255,19 @@ export default function Home() {
       writePendingGeneration(null);
       setPendingJobId(null);
       setRetryingSameGeneration(false);
+      setDispatchRetryAvailable(false);
     };
     const scheduleCheck = () => {
       timer = setTimeout(() => void checkJob(), 15_000);
+    };
+    const updateDispatchRetry = (available: boolean) => {
+      const pending = pendingGenerationRef.current;
+      if (pending?.jobId === jobId) {
+        const next = { ...pending, dispatchFailed: available };
+        pendingGenerationRef.current = next;
+        writePendingGeneration(next);
+      }
+      setDispatchRetryAvailable(available);
     };
 
     async function checkJob() {
@@ -289,7 +309,13 @@ export default function Home() {
           return;
         }
 
-        setStatus(`Checking existing generation (${job.status || 'in progress'})…`);
+        if (job.status === 'queued') {
+          updateDispatchRetry(true);
+          setStatus('This saved job is still queued. Retry dispatch after Inngest is connected; the same request key will be reused.');
+        } else {
+          updateDispatchRetry(false);
+          setStatus(`Checking existing generation (${job.status || 'in progress'})…`);
+        }
         scheduleCheck();
       } catch {
         if (!cancelled) scheduleCheck();
@@ -485,20 +511,22 @@ export default function Home() {
       writePendingGeneration(pending);
     }
 
-    const keepForSameAttempt = (jobId?: string) => {
+    const keepForSameAttempt = (jobId?: string, dispatchFailed = pending?.dispatchFailed || false) => {
       if (!pending) return;
-      const next = jobId ? { ...pending, jobId } : pending;
+      const next = { ...pending, ...(jobId ? { jobId } : {}), dispatchFailed };
       pending = next;
       pendingGenerationRef.current = next;
       writePendingGeneration(next);
       setPendingJobId(next.jobId || null);
       setRetryingSameGeneration(true);
+      setDispatchRetryAvailable(dispatchFailed);
     };
     const clearAttempt = () => {
       pendingGenerationRef.current = null;
       writePendingGeneration(null);
       setPendingJobId(null);
       setRetryingSameGeneration(false);
+      setDispatchRetryAvailable(false);
     };
 
     try {
@@ -529,12 +557,12 @@ export default function Home() {
       if (!response.ok) {
         const existingRequest = response.status === 409 && data.error === 'GENERATION_ALREADY_EXISTS';
         if (existingRequest && data.status !== 'failed' && data.status !== 'cancelled') {
-          keepForSameAttempt(typeof data.jobId === 'string' ? data.jobId : undefined);
+          keepForSameAttempt(typeof data.jobId === 'string' ? data.jobId : undefined, false);
           setError('This generation already exists. We’re checking its status and will show the Reel when it is ready.');
           setStatus(`Existing generation status: ${data.status || 'unknown'}.`);
         } else if (data.error === 'JOB_DISPATCH_FAILED' && typeof data.jobId === 'string') {
-          keepForSameAttempt(data.jobId);
-          setError('The generation is saved but the workflow could not be queued. Retry to dispatch this same job.');
+          keepForSameAttempt(data.jobId, true);
+          setError('The generation is saved but Inngest could not queue it. After connecting Inngest, retry dispatch here; this reuses the saved job.');
           setStatus('Generation is waiting to be queued.');
         } else if (data.error === 'SCRIPT_PREVIEW_REQUIRED' || data.error === 'SCRIPT_PREVIEW_EXPIRED' || data.error === 'SCRIPT_PREVIEW_INVALID') {
           clearAttempt();
@@ -542,17 +570,24 @@ export default function Home() {
           setPreviewError(data.message || 'Prepare a fresh script preview before creating the Reel.');
           setStatus('Prepare and review a fresh script preview to continue.');
         } else {
-          clearAttempt();
-          setError(existingRequest && data.status === 'failed'
-            ? 'The previous generation failed. Submit again to start a new generation.'
-            : data.message || data.error || 'Reel generation failed.');
-          setStatus('Generation stopped.');
+          const uncertainOutcome = [401, 403, 404, 408, 425, 429].includes(response.status) || response.status >= 500;
+          if (uncertainOutcome) {
+            keepForSameAttempt(typeof data.jobId === 'string' ? data.jobId : undefined);
+            setError(data.message || data.error || 'The server could not confirm this request.');
+            setStatus('Request outcome is uncertain. Retrying will reuse the same generation key.');
+          } else {
+            clearAttempt();
+            setError(existingRequest && data.status === 'failed'
+              ? 'The previous generation failed. Submit again to start a new generation.'
+              : data.message || data.error || 'Reel generation failed.');
+            setStatus('Generation stopped.');
+          }
         }
         return;
       }
 
       if (response.status === 202 && typeof data.jobId === 'string') {
-        keepForSameAttempt(data.jobId);
+        keepForSameAttempt(data.jobId, false);
         setError('');
         setStatus('Your Reel is queued. We’ll show it here when generation is complete.');
         return;
@@ -862,8 +897,8 @@ export default function Home() {
               <span>{retryingSameGeneration ? 'Retrying uses the saved script preview and request key to avoid duplicate generation.' : scriptPreview ? 'The approved script is ready. Continuing starts the selected voiceover and video rendering.' : generationMode === 'manual' ? 'Check the narration duration and scene layout before using any ElevenLabs credits.' : promptFinalized ? 'Next, Gemini prepares the exact narration and storyboard. No voiceover or video starts during this preview.' : 'Review and finalize the creative prompt first.'}</span>
             </div>
 
-            <button className="generate-button" type="submit" disabled={busy || previewBusy || Boolean(pendingJobId) || (!retryingSameGeneration && (scriptPreview ? !voiceId : generationMode === 'manual' ? manualScript.trim().length < 40 : (!promptFinalized || workingPrompt.trim().length < 4)))}>
-              <span>{busy ? 'Queueing your Reel…' : previewBusy ? 'Preparing narration preview…' : pendingJobId ? 'Generation in progress' : retryingSameGeneration ? 'Retry same generation' : scriptPreview ? voiceId ? 'Generate Reel from this script' : 'Choose a voice to continue' : generationMode === 'manual' ? 'Check my script & scenes' : promptFinalized ? 'Preview narration & scenes' : 'Finalize your prompt to continue'}</span>
+            <button className="generate-button" type="submit" disabled={busy || previewBusy || (Boolean(pendingJobId) && !dispatchRetryAvailable) || (!retryingSameGeneration && (scriptPreview ? !voiceId : generationMode === 'manual' ? manualScript.trim().length < 40 : (!promptFinalized || workingPrompt.trim().length < 4)))}>
+              <span>{busy ? 'Queueing your Reel…' : previewBusy ? 'Preparing narration preview…' : dispatchRetryAvailable ? 'Retry queue dispatch' : pendingJobId ? 'Generation in progress' : retryingSameGeneration ? 'Retry same generation' : scriptPreview ? voiceId ? 'Generate Reel from this script' : 'Choose a voice to continue' : generationMode === 'manual' ? 'Check my script & scenes' : promptFinalized ? 'Preview narration & scenes' : 'Finalize your prompt to continue'}</span>
               {busy || previewBusy ? <span className="spinner" aria-hidden="true" /> : <span aria-hidden="true">↑</span>}
             </button>
             {retryingSameGeneration && pendingJobId && (

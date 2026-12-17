@@ -61,8 +61,13 @@ async function renderBundledVideo(input: {
   inputProps: { title: string; scenes: TimedScene[]; audioSrc: string; durationSeconds: number };
   outputPath: string;
 }) {
-  const serveUrl = await bundle({ entryPoint: path.join(process.cwd(), 'src', 'remotion', 'index.ts'), publicDir: input.renderPublicDir });
-  if (shouldUseVercelSandbox()) {
+  const useSandbox = shouldUseVercelSandbox();
+  const serveUrl = await bundle({
+    entryPoint: path.join(process.cwd(), 'src', 'remotion', 'index.ts'),
+    publicDir: input.renderPublicDir,
+    enableCaching: !useSandbox,
+  });
+  if (useSandbox) {
     try {
       await renderInVercelSandbox({ bundleDirectory: serveUrl, inputProps: input.inputProps, outputPath: input.outputPath });
     } catch (error) {
