@@ -18,7 +18,39 @@ type SceneVisualEdit = {
   visualLabels: string[];
 };
 type PendingRevisionRequest = { idempotencyKey: string; topic: string; jobId?: string; sceneEdit?: SceneVisualEdit };
+type PendingRenderRetry = { idempotencyKey: string; jobId?: string };
 type SceneEditForm = Omit<SceneVisualEdit, 'visualLabels'> & { visualLabelsText: string };
+
+function renderRetryStorageKey(reelId: string) {
+  const userId = document.querySelector<HTMLElement>('.app-shell')?.dataset.userId || 'unknown-user';
+  return `reelstudio.pending-render-retry.v1:${userId}:${reelId}`;
+}
+
+function readPendingRenderRetry(reelId: string): PendingRenderRetry | null {
+  try {
+    const raw = sessionStorage.getItem(renderRetryStorageKey(reelId));
+    if (!raw) return null;
+    const value = JSON.parse(raw) as Partial<PendingRenderRetry>;
+    if (typeof value.idempotencyKey !== 'string' || value.idempotencyKey.length < 16 || value.idempotencyKey.length > 128
+      || (value.jobId !== undefined && (typeof value.jobId !== 'string' || !/^[0-9a-f]{24}$/i.test(value.jobId)))) {
+      sessionStorage.removeItem(renderRetryStorageKey(reelId));
+      return null;
+    }
+    return { idempotencyKey: value.idempotencyKey, ...(value.jobId ? { jobId: value.jobId } : {}) };
+  } catch {
+    return null;
+  }
+}
+
+function writePendingRenderRetry(reelId: string, value: PendingRenderRetry | null) {
+  try {
+    const key = renderRetryStorageKey(reelId);
+    if (value) sessionStorage.setItem(key, JSON.stringify(value));
+    else sessionStorage.removeItem(key);
+  } catch {
+    // The in-memory ref still protects retries until this page is closed.
+  }
+}
 
 function revisionRequestStorageKey(reelId: string) {
   const userId = document.querySelector<HTMLElement>('.app-shell')?.dataset.userId || 'unknown-user';
@@ -92,10 +124,19 @@ export default function ProjectReviewPage() {
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [deleteError, setDeleteError] = useState('');
   const [generationStatus, setGenerationStatus] = useState('');
+  const [renderRetryRequest, setRenderRetryRequest] = useState<PendingRenderRetry | null>(null);
+  const [renderRetryBusy, setRenderRetryBusy] = useState(false);
+  const [renderRetryError, setRenderRetryError] = useState('');
+  const [renderRetryMessage, setRenderRetryMessage] = useState('');
   const pendingRevisionRef = useRef<PendingRevisionRequest | null>(null);
+  const pendingRenderRetryRef = useRef<PendingRenderRetry | null>(null);
   useEffect(() => {
     let cancelled = false;
     pendingRevisionRef.current = null;
+    pendingRenderRetryRef.current = null;
+    setRenderRetryRequest(null);
+    setRenderRetryError('');
+    setRenderRetryMessage('');
     setRevisionPending(false);
     setRevisionJobId(null);
     setRevisionError('');
@@ -112,7 +153,12 @@ export default function ProjectReviewPage() {
         if (!cancelled) {
           const loadedProject = data.reel as SavedProject;
           const pendingRevision = readPendingRevisionRequest(params.id);
+          const pendingRenderRetry = readPendingRenderRetry(params.id);
           setProject(loadedProject);
+          if (pendingRenderRetry) {
+            pendingRenderRetryRef.current = pendingRenderRetry;
+            setRenderRetryRequest(pendingRenderRetry);
+          }
           if (pendingRevision) {
             pendingRevisionRef.current = pendingRevision;
             setRevisionTopic(pendingRevision.topic);
@@ -311,6 +357,21 @@ export default function ProjectReviewPage() {
     };
   }, [project, revisionPending]);
 
+  useEffect(() => {
+    const pending = renderRetryRequest;
+    if (!project || !pending?.jobId || project.jobId !== pending.jobId || project.status === 'generating') return;
+    pendingRenderRetryRef.current = null;
+    writePendingRenderRetry(project.id, null);
+    setRenderRetryRequest(null);
+    if (project.status === 'failed') {
+      setRenderRetryError('Rendering failed again. Your saved narration is still available, so you can retry the render.');
+      setRenderRetryMessage('');
+    } else {
+      setRenderRetryError('');
+      setRenderRetryMessage('Video rendering completed using the saved narration.');
+    }
+  }, [project?.id, project?.jobId, project?.status, renderRetryRequest?.jobId]);
+
   const canReview = role === 'owner' || role === 'reviewer';
   const canGenerateRevision = role === 'owner' || role === 'editor';
   const canEditScenes = Boolean(project?.revisionId && canGenerateRevision && project.status !== 'generating' && !revisionPending && !revisionBusy && !sceneEditBusy);
@@ -377,6 +438,65 @@ export default function ProjectReviewPage() {
       setInstagramBusy(false);
     }
   }
+  async function retryVideoRender() {
+    if (!project?.id || renderRetryBusy) return;
+    let pending = pendingRenderRetryRef.current;
+    if (!pending) {
+      pending = { idempotencyKey: crypto.randomUUID() };
+      pendingRenderRetryRef.current = pending;
+      setRenderRetryRequest(pending);
+      writePendingRenderRetry(project.id, pending);
+    }
+    setRenderRetryBusy(true);
+    setRenderRetryError('');
+    setRenderRetryMessage('');
+    try {
+      let response: Response;
+      try {
+        response = await fetch('/api/reels/' + encodeURIComponent(project.id) + '/render', {
+          method: 'POST',
+          headers: { 'Idempotency-Key': pending.idempotencyKey },
+        });
+      } catch {
+        setRenderRetryError('Connection lost before the render retry was confirmed. Retry this same request.');
+        return;
+      }
+
+      const data = await response.json().catch(() => ({})) as Record<string, any>;
+      if (response.ok && typeof data.id === 'string' && typeof data.status === 'string') {
+        pendingRenderRetryRef.current = null;
+        writePendingRenderRetry(project.id, null);
+        setRenderRetryRequest(null);
+        setProject(data as SavedProject);
+        setRenderRetryMessage('Video rendering completed using the saved narration.');
+        return;
+      }
+      if (typeof data.jobId === 'string' && ['queued', 'running'].includes(String(data.status))) {
+        pending = { ...pending, jobId: data.jobId };
+        pendingRenderRetryRef.current = pending;
+        setRenderRetryRequest(pending);
+        writePendingRenderRetry(project.id, pending);
+        setProject((current) => current ? { ...current, status: 'generating', jobId: data.jobId } : current);
+        if (response.status === 202) {
+          setRenderRetryMessage('Render retry queued. It will reuse the saved narration without calling ElevenLabs.');
+        } else {
+          setRenderRetryError(data.message || 'The render retry is saved. Retry this same request if it does not start.');
+        }
+        return;
+      }
+      if (response.status === 409 && data.status === 'failed') {
+        pendingRenderRetryRef.current = null;
+        writePendingRenderRetry(project.id, null);
+        setRenderRetryRequest(null);
+      }
+      throw new Error(data.message || data.error || 'Could not retry video rendering.');
+    } catch (cause) {
+      setRenderRetryError(cause instanceof Error ? cause.message : 'Could not retry video rendering.');
+    } finally {
+      setRenderRetryBusy(false);
+    }
+  }
+
   async function cancelRevision() {
     if (!revisionJobId || revisionCancelBusy) return;
     setRevisionCancelBusy(true);
@@ -746,6 +866,18 @@ export default function ProjectReviewPage() {
             <section className="detail-media">
               <div className="detail-media-heading"><div><span className="section-number">01</span><div><h2>Video</h2><p>Portrait · 9:16 · {project.durationSeconds} sec</p></div></div></div>
               {project.videoUrl ? <video src={project.videoUrl} controls playsInline /> : <div className="project-media-unavailable">Video is not available for this Reel.</div>}
+              {canGenerateRevision && project.audioUrl && (project.status === 'failed' || (renderRetryRequest && (!renderRetryRequest.jobId || project.jobId === renderRetryRequest.jobId))) && (
+                <div className="review-controls">
+                  <p className="review-helper">Retry video rendering from the saved narration. Gemini and ElevenLabs will not be called.</p>
+                  <div className="review-actions">
+                    <button className="primary-button" type="button" onClick={() => void retryVideoRender()} disabled={renderRetryBusy}>
+                      {renderRetryBusy ? 'Queueing render…' : renderRetryRequest ? 'Retry same render request' : 'Render video again'}
+                    </button>
+                  </div>
+                  {renderRetryMessage && <p className="review-success" role="status">{renderRetryMessage}</p>}
+                  {renderRetryError && <p className="auth-error" role="alert">{renderRetryError}</p>}
+                </div>
+              )}
             </section>
 
             <aside className="detail-info">
