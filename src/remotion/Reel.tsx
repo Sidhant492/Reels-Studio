@@ -23,7 +23,6 @@ export const EducationalReel = ({ title, scenes, audioSrc }: Props) => {
     <div style={{ width: 1080, height: 1920, background: '#101827', color: '#f5f4ef', fontFamily: 'Arial, sans-serif', padding: '108px 84px', boxSizing: 'border-box', position: 'relative', overflow: 'hidden' }}>
       <Audio src={staticFile(audioSrc)} />
       <div style={{ position: 'absolute', inset: '-160px -120px auto auto', width: 700, height: 700, borderRadius: '50%', background: accent, opacity: 0.12, filter: 'blur(3px)' }} />
-      <div style={{ fontSize: 31, color: '#a8b3c5', letterSpacing: 4, textTransform: 'uppercase' }}>A 60–90 second idea</div>
       <div style={{ marginTop: 48, fontSize: 77, lineHeight: 1.07, fontWeight: 800, maxWidth: 900 }}>{title}</div>
       <div style={{ marginTop: 150, minHeight: 670, borderRadius: 54, padding: 54, background: '#1c293b', border: '2px solid #35445b', display: 'flex', flexDirection: 'column', justifyContent: 'center' }}>
         <div style={{ fontSize: 38, color: accent, fontWeight: 700, marginBottom: 45 }}>{scene.heading}</div>
