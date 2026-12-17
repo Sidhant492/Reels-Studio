@@ -844,7 +844,7 @@ export default function Home() {
                   />
                 </div>
               </div>
-              <p className="manual-render-note">The current renderer makes animated portrait scene cards from your narration and selected layout. It saves your visual direction as the Reel brief; it does not create arbitrary footage or interpret free-form visual prompts.</p>
+              <p className="manual-render-note">Manual narration uses your selected diagram layout and labels derived from each narration segment. Your visual direction is saved with the Reel brief, but this mode does not call an AI model to interpret that free-form direction.</p>
             </section>}
 
             {scriptPreview && (
