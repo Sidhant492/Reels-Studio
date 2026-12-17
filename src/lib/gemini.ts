@@ -51,8 +51,11 @@ function buildPrompt(
     '- Count only the narration formed by joining scene narration in order. Do not count the title, headings, on-screen text, or visual labels.',
     '- Explain one useful idea clearly, with a simple opening hook and a concise ending. Do not add filler to meet the word count.',
     '- Use 5 to 8 scenes. Each scene must have narration; joining scene narration in order must form the complete spoken script.',
-    '- Make visual directions achievable with simple animated shapes, labels, and arrows. Do not request footage or external images.',
-    '- Use visualType from: process, cycle, compare, concept. Provide 2 to 4 short visualLabels per scene.',
+    '- Make each scene visual achievable with animated diagrams, labels, and arrows. Do not request footage or external images.',
+    '- Choose visualType by the relationship being explained, not by rotation: process for ordered steps or a mechanism, cycle for a recurring loop, compare for two alternatives, and concept for one central idea with supporting parts.',
+    '- Provide 2 to 4 visualLabels that name concrete entities, stages, forces, or outcomes from this exact topic. Use short phrases, not arbitrary words copied from the start of narration.',
+    '- For process, list the labels in causal order. For cycle, list the recurring stages in order. For compare, provide exactly two labels, one for each side. For concept, put the core idea first, followed by its supporting parts.',
+    '- Keep visualLabels specific and consistent with the narration. Do not use generic labels such as "key idea", "step one", or unrelated keywords.',
     '- Keep onScreenText short enough to read on a phone.',
     '- Do not invent statistics, citations, or facts. Flag uncertainty in the narration when appropriate.',
     revisionInstructions
