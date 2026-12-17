@@ -12,7 +12,7 @@ type RenderProps = {
 const REMOTION_VERSION = '4.0.548';
 const REMOTION_SANDBOX_IMAGE = 'vercel/sandbox/node:22';
 const SANDBOX_ROOT = '/tmp/reel-render';
-const SANDBOX_SESSION_MAX_MS = 180_000;
+const SANDBOX_SESSION_MAX_MS = 240_000;
 const SANDBOX_SESSION_MIN_MS = 30_000;
 
 async function collectBundleFiles(directory: string, relativeDirectory = ''): Promise<Array<{ path: string; content: Buffer }>> {
