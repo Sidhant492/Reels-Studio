@@ -13,7 +13,13 @@ import {
   uploadGenerationArtifact,
   verifyGenerationStorageWritable,
 } from './r2-storage';
-import { renderInVercelSandbox, shouldUseVercelSandbox } from './sandbox-renderer';
+import { combineChunksInVercelSandbox, renderInVercelSandbox, shouldUseVercelSandbox } from './sandbox-renderer';
+import {
+  createRenderFrameRanges,
+  getRenderChunkArtifactNames,
+  RENDER_CHUNK_FRAMES,
+  RENDER_FPS,
+} from './render-chunks';
 import {
   completeGeneration,
   createMediaAssetRecords,
@@ -21,6 +27,7 @@ import {
   deleteMediaAssetRecordsForJob,
   failGeneration,
   finishGenerationStep,
+  refreshGenerationStep,
   startGenerationStep,
   updateGenerationUsage,
   updateRevisionAlignment,
@@ -88,6 +95,34 @@ async function renderBundledVideo(input: {
   });
 }
 
+async function renderBundledVideoChunk(input: {
+  renderPublicDir: string;
+  inputProps: { title: string; scenes: TimedScene[]; audioSrc: string; durationSeconds: number };
+  frameRange: [number, number];
+  outputPath: string;
+  audioOutputPath: string;
+}) {
+  const serveUrl = await bundle({
+    entryPoint: path.join(process.cwd(), 'src', 'remotion', 'index.ts'),
+    publicDir: input.renderPublicDir,
+    enableCaching: false,
+  });
+  try {
+    await renderInVercelSandbox({
+      bundleDirectory: serveUrl,
+      inputProps: input.inputProps,
+      outputPath: input.outputPath,
+      frameRange: input.frameRange,
+      audioOutputPath: input.audioOutputPath,
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Unknown sandbox error.';
+    throw new Error('Vercel Sandbox chunk render failed: ' + message, { cause: error });
+  } finally {
+    await rm(serveUrl, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+
 function timeAt(alignment: Alignment, characterIndex: number, edge: 'start' | 'end'): number {
   const times = edge === 'start' ? alignment.character_start_times_seconds : alignment.character_end_times_seconds;
   return times[characterIndex] ?? times[times.length - 1] ?? 0;
@@ -151,6 +186,86 @@ export async function generateReel(input: ReelGenerationInput, stepRunner?: Dura
     activeStep = null;
   }
 
+  async function renderVideoWithDurableChunks(
+    inputProps: { title: string; scenes: TimedScene[]; audioSrc: string; durationSeconds: number },
+    stageAudio: () => Promise<void>,
+  ) {
+    if (!shouldUseVercelSandbox()) {
+      await runStep('generation-rendering', async () => {
+        await beginStep('rendering');
+        await stageAudio();
+        await renderBundledVideo({ renderPublicDir, inputProps, outputPath: videoPath });
+        await uploadGenerationArtifact(input.jobId, 'video.mp4', videoPath);
+        await finishStep('rendering');
+      });
+      return;
+    }
+
+    const compositionDurationInFrames = Math.ceil(inputProps.durationSeconds * RENDER_FPS);
+    const frameRanges = createRenderFrameRanges(compositionDurationInFrames);
+    activeStep = 'rendering';
+    await runStep('generation-rendering-chunks-v2-start', () => beginStep('rendering'));
+
+    for (const [index, frameRange] of frameRanges.entries()) {
+      activeStep = 'rendering';
+      await runStep(`generation-rendering-chunk-${String(index).padStart(3, '0')}`, async () => {
+        await refreshGenerationStep(input.workspaceId, input.jobId, 'rendering');
+        await stageAudio();
+        const names = getRenderChunkArtifactNames(index);
+        const chunkVideoPath = path.join(generationArtifactDir, names.video);
+        const chunkAudioPath = path.join(generationArtifactDir, names.audio);
+        try {
+          await renderBundledVideoChunk({
+            renderPublicDir,
+            inputProps,
+            frameRange,
+            outputPath: chunkVideoPath,
+            audioOutputPath: chunkAudioPath,
+          });
+          await uploadGenerationArtifact(input.jobId, names.video, chunkVideoPath);
+          await uploadGenerationArtifact(input.jobId, names.audio, chunkAudioPath);
+        } finally {
+          await Promise.all([
+            rm(chunkVideoPath, { force: true }),
+            rm(chunkAudioPath, { force: true }),
+          ]);
+        }
+      });
+    }
+
+    activeStep = 'rendering';
+    await runStep('generation-rendering-chunks-v2-combine', async () => {
+      await refreshGenerationStep(input.workspaceId, input.jobId, 'rendering');
+      const videoFiles: string[] = [];
+      const audioFiles: string[] = [];
+      for (const [index] of frameRanges.entries()) {
+        const names = getRenderChunkArtifactNames(index);
+        const chunkVideoPath = path.join(generationArtifactDir, names.video);
+        const chunkAudioPath = path.join(generationArtifactDir, names.audio);
+        const [videoDownloaded, audioDownloaded] = await Promise.all([
+          downloadGenerationArtifact(input.jobId, names.video, chunkVideoPath),
+          downloadGenerationArtifact(input.jobId, names.audio, chunkAudioPath),
+        ]);
+        if (!videoDownloaded || !audioDownloaded) {
+          throw new Error(`Rendered chunk ${index + 1} is missing from private storage.`);
+        }
+        videoFiles.push(chunkVideoPath);
+        audioFiles.push(chunkAudioPath);
+      }
+
+      await combineChunksInVercelSandbox({
+        videoFiles,
+        audioFiles,
+        outputPath: videoPath,
+        fps: RENDER_FPS,
+        framesPerChunk: RENDER_CHUNK_FRAMES,
+        compositionDurationInFrames,
+      });
+      await uploadGenerationArtifact(input.jobId, 'video.mp4', videoPath);
+      await finishStep('rendering');
+    });
+  }
+
   try {
     await runStep('generation-storage-preflight', verifyGenerationStorageWritable);
     const privateDir = await ensurePrivateMediaStorage();
@@ -177,8 +292,7 @@ export async function generateReel(input: ReelGenerationInput, stepRunner?: Dura
         durationSeconds: saved.durationSeconds,
       };
 
-      await runStep('generation-rendering', async () => {
-        await beginStep('rendering');
+      await renderVideoWithDurableChunks(inputProps, async () => {
         if (saved.audioAsset.provider === 'r2' && saved.audioAsset.objectKey) {
           await downloadPrivateMediaObject(saved.audioAsset.objectKey, audioPath);
         } else if (saved.audioAsset.provider === 'local') {
@@ -187,10 +301,8 @@ export async function generateReel(input: ReelGenerationInput, stepRunner?: Dura
         } else {
           throw new Error('The saved narration asset uses an unsupported storage provider.');
         }
+        await mkdir(renderAssetsDir, { recursive: true });
         await copyFile(audioPath, renderAudioPath);
-        await renderBundledVideo({ renderPublicDir, inputProps, outputPath: videoPath });
-        await uploadGenerationArtifact(input.jobId, 'video.mp4', videoPath);
-        await finishStep('rendering');
       });
 
       const assets = await runStep('generation-recording-media', async () => {
@@ -375,13 +487,10 @@ export async function generateReel(input: ReelGenerationInput, stepRunner?: Dura
       durationSeconds,
     };
 
-    await runStep('generation-rendering', async () => {
-      await beginStep('rendering');
+    await renderVideoWithDurableChunks(inputProps, async () => {
       await ensureStagedGenerationArtifact(speechMetadata.artifactJobId, 'audio.mp3', audioPath, getMediaObjectKey(mediaId, 'audio'));
+      await mkdir(renderAssetsDir, { recursive: true });
       await copyFile(audioPath, renderAudioPath);
-      await renderBundledVideo({ renderPublicDir, inputProps, outputPath: videoPath });
-      await uploadGenerationArtifact(input.jobId, 'video.mp4', videoPath);
-      await finishStep('rendering');
     });
 
     const assets = await runStep('generation-recording-media', async () => {
