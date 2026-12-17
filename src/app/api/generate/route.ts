@@ -148,6 +148,12 @@ export async function POST(request: Request) {
           requestId,
         }, { status: 503 });
       }
+      return NextResponse.json({
+        reelId: records.reelId,
+        jobId: records.jobId,
+        status: records.status,
+        requestId,
+      }, { status: 202 });
     }
     return NextResponse.json(
       {
