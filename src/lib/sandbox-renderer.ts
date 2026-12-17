@@ -73,7 +73,7 @@ export async function renderInVercelSandbox(input: {
       `const input = JSON.parse(await readFile('${SANDBOX_ROOT}/render-input.json', 'utf8'));`,
       `const serveUrl = '${SANDBOX_ROOT}/bundle';`,
       "const composition = await selectComposition({ serveUrl, id: 'EducationalReel', inputProps: input.inputProps });",
-      `await renderMedia({ composition, serveUrl, codec: 'h264', outputLocation: '${SANDBOX_ROOT}/render.mp4', inputProps: input.inputProps, audioCodec: 'aac', disableSharedMemoryCapture: true });`,
+      `await renderMedia({ composition, serveUrl, codec: 'h264', outputLocation: '${SANDBOX_ROOT}/render.mp4', inputProps: input.inputProps, audioCodec: 'aac', disableSharedMemoryCapture: true, concurrency: 1, disallowParallelEncoding: true });`,
     ].join('\n'));
     await runChecked(sandbox, 'mkdir', ['-p', SANDBOX_ROOT, `${SANDBOX_ROOT}/bundle`], 'Preparing the render workspace', '/tmp');
     if (!snapshotId) {

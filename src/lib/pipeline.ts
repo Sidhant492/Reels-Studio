@@ -139,6 +139,7 @@ export async function generateReel(input: ReelGenerationInput, stepRunner?: Dura
   let renderPublicDir = '';
   let revisionId = '';
   let generationArtifactDir = '';
+  let audioAssetSaved = false;
 
   async function beginStep(step: GenerationStep) {
     activeStep = step;
@@ -351,10 +352,21 @@ export async function generateReel(input: ReelGenerationInput, stepRunner?: Dura
       if (durationSeconds < 60 || durationSeconds > 90) {
         throw new Error(`The generated voiceover is ${Math.round(durationSeconds)} seconds. Try a more focused prompt to keep the Reel near 60–90 seconds.`);
       }
+      await ensureStagedGenerationArtifact(speechMetadata.artifactJobId, 'audio.mp3', audioPath, getMediaObjectKey(mediaId, 'audio'));
+      const savedAudio = await createMediaAssetRecords({
+        workspaceId: input.workspaceId,
+        reelId: input.reelId,
+        revisionId,
+        jobId: input.jobId,
+        artifactStep: 'aligning',
+        files: [{ mediaId, kind: 'audio', filePath: audioPath, contentType: 'audio/mpeg', durationSeconds, codec: 'mp3' }],
+      });
+      audioAssetSaved = true;
       await finishStep('aligning');
-      return { scenes, durationSeconds };
+      return { scenes, durationSeconds, audioUrl: savedAudio.find((asset) => asset.kind === 'audio')?.url || '' };
     });
     const { scenes, durationSeconds } = aligned;
+    audioAssetSaved = Boolean(aligned.audioUrl);
 
     const inputProps = {
       title: plan.title,
@@ -374,33 +386,22 @@ export async function generateReel(input: ReelGenerationInput, stepRunner?: Dura
 
     const assets = await runStep('generation-recording-media', async () => {
       await beginStep('recording_media');
-      await ensureStagedGenerationArtifact(speechMetadata.artifactJobId, 'audio.mp3', audioPath, getMediaObjectKey(mediaId, 'audio'));
       await ensureStagedGenerationArtifact(input.jobId, 'video.mp4', videoPath, getMediaObjectKey(mediaId, 'video'));
       const savedAssets = await createMediaAssetRecords({
         workspaceId: input.workspaceId,
         reelId: input.reelId,
         revisionId,
         jobId: input.jobId,
-        files: [
-          {
-            mediaId,
-            kind: 'audio',
-            filePath: audioPath,
-            contentType: 'audio/mpeg',
-            durationSeconds,
-            codec: 'mp3',
-          },
-          {
-            mediaId,
-            kind: 'video',
-            filePath: videoPath,
-            contentType: 'video/mp4',
-            durationSeconds,
-            width: 1080,
-            height: 1920,
-            codec: 'h264',
-          },
-        ],
+        files: [{
+          mediaId,
+          kind: 'video',
+          filePath: videoPath,
+          contentType: 'video/mp4',
+          durationSeconds,
+          width: 1080,
+          height: 1920,
+          codec: 'h264',
+        }],
       });
       await finishStep('recording_media');
       await completeGeneration(input.workspaceId, input.reelId, input.jobId);
@@ -424,7 +425,7 @@ export async function generateReel(input: ReelGenerationInput, stepRunner?: Dura
       tone: input.tone,
       scenes,
       durationSeconds: Math.round(durationSeconds * 10) / 10,
-      audioUrl: assets.find((asset) => asset.kind === 'audio')?.url || '',
+      audioUrl: aligned.audioUrl,
       videoUrl: assets.find((asset) => asset.kind === 'video')?.url || '',
       createdAt: new Date().toISOString(),
       status: 'needs_review',
@@ -439,14 +440,14 @@ export async function generateReel(input: ReelGenerationInput, stepRunner?: Dura
         error,
         expectedStatuses: ['queued', 'running'],
       }).catch(() => undefined),
-      deleteMediaAssetRecordsForJob(input.workspaceId, input.jobId).catch(() => undefined),
+      deleteMediaAssetRecordsForJob(input.workspaceId, input.jobId, ['video']).catch(() => undefined),
       deleteGenerationArtifacts(input.jobId).catch((cleanupError) => {
         console.error('Could not clean failed generation artifacts from R2.', {
           jobId: input.jobId,
           errorName: cleanupError instanceof Error ? cleanupError.name : 'UnknownError',
         });
       }),
-      audioPath ? rm(audioPath, { force: true }) : Promise.resolve(),
+      audioPath && !audioAssetSaved ? rm(audioPath, { force: true }) : Promise.resolve(),
       videoPath ? rm(videoPath, { force: true }) : Promise.resolve(),
     ]);
     throw error;
