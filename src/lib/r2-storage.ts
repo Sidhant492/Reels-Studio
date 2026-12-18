@@ -108,13 +108,14 @@ export async function verifyGenerationStorageWritable() {
   const config = getR2Config();
   if (!config) return;
 
-  const [{ PutObjectCommand }, s3] = await Promise.all([
+  const [{ GetObjectCommand, PutObjectCommand }, s3] = await Promise.all([
     import('@aws-sdk/client-s3'),
     getClient(config),
   ]);
   const objectKey = getMediaObjectKey(randomUUID(), 'video');
-  const body = Buffer.from('reel-studio-r2-write-check');
+  const body = Buffer.from('reel-studio-r2-read-write-check');
   let writeSucceeded = false;
+  let readSucceeded = false;
   let cleanupSucceeded = false;
 
   try {
@@ -127,22 +128,28 @@ export async function verifyGenerationStorageWritable() {
       CacheControl: 'private, no-store',
     }));
     writeSucceeded = true;
+
+    const response = await s3.send(new GetObjectCommand({ Bucket: config.bucketName, Key: objectKey }));
+    const readBack = await response.Body?.transformToByteArray();
+    readSucceeded = Boolean(readBack && Buffer.from(readBack).equals(body));
   } catch {
     // Keep provider errors private; routes return a stable storage error to clients.
   }
 
-  try {
-    await deleteObjectWithRetry(config, objectKey);
-    cleanupSucceeded = true;
-  } catch (error) {
-    console.error('R2 write preflight probe cleanup failed.', {
-      objectKey,
-      errorName: error instanceof Error ? error.name : 'UnknownError',
-    });
+  if (writeSucceeded) {
+    try {
+      await deleteObjectWithRetry(config, objectKey);
+      cleanupSucceeded = true;
+    } catch (error) {
+      console.error('R2 read/write preflight probe cleanup failed.', {
+        objectKey,
+        errorName: error instanceof Error ? error.name : 'UnknownError',
+      });
+    }
   }
 
-  if (!writeSucceeded || !cleanupSucceeded) {
-    throw new Error('R2 write access could not be verified. Check the bucket and Object Read & Write credentials.');
+  if (!writeSucceeded || !readSucceeded || !cleanupSucceeded) {
+    throw new Error('R2 media access could not be verified. Check the bucket and Object Read & Write credentials.');
   }
 }
 
