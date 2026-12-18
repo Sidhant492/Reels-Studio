@@ -167,7 +167,42 @@ async function ensureStagedGenerationArtifact(
 
 export async function generateReel(input: ReelGenerationInput, stepRunner?: DurableStepRunner) {
   const mediaId = input.mediaId || randomUUID();
-  const runStep: DurableStepRunner = stepRunner || ((_id, operation) => operation());
+  const runStep: DurableStepRunner = async (id, operation) => {
+    const execute = async () => {
+      const startedAt = Date.now();
+      console.info(JSON.stringify({
+        level: 'info',
+        event: 'generation_step_started',
+        jobId: input.jobId,
+        stepId: id,
+        timestamp: new Date(startedAt).toISOString(),
+      }));
+      try {
+        const result = await operation();
+        console.info(JSON.stringify({
+          level: 'info',
+          event: 'generation_step_completed',
+          jobId: input.jobId,
+          stepId: id,
+          durationMs: Date.now() - startedAt,
+          timestamp: new Date().toISOString(),
+        }));
+        return result;
+      } catch (error) {
+        console.error(JSON.stringify({
+          level: 'error',
+          event: 'generation_step_failed',
+          jobId: input.jobId,
+          stepId: id,
+          durationMs: Date.now() - startedAt,
+          errorName: error instanceof Error ? error.name : 'UnknownError',
+          timestamp: new Date().toISOString(),
+        }));
+        throw error;
+      }
+    };
+    return stepRunner ? stepRunner(id, execute) : execute();
+  };
   let activeStep: GenerationStep | null = null;
   let audioPath = '';
   let videoPath = '';
