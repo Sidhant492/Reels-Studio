@@ -1,3 +1,4 @@
+import { ThemeToggle } from '../components/theme-provider';
 import type { Metadata } from 'next';
 
 export const metadata: Metadata = {
@@ -10,7 +11,7 @@ export default function PrivacyPage() {
     <main className="public-policy-shell">
       <header className="public-policy-header">
         <a href="/" className="public-policy-brand">ReelStudio</a>
-        <span>Privacy policy</span>
+        <div className="public-policy-tools"><span>Privacy policy</span><ThemeToggle /></div>
       </header>
       <article className="public-policy-content">
         <p className="public-policy-eyebrow">INTERNAL TEAM PILOT</p>

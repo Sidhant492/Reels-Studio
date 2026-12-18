@@ -676,8 +676,8 @@ export default function Home() {
               </div>
               <div className="field-group duration-field">
                 <span className="field-label">Length</span>
-                <div className="static-select"><span>60–90 sec</span><span aria-hidden="true">⌄</span></div>
-                <span>Portrait format · 9:16</span>
+                <div className="static-select"><span>Preferred 60–90 sec</span><span aria-hidden="true">⌄</span></div>
+                <span>30–90 sec accepted · Portrait format · 9:16</span>
               </div>
             </div>
 
@@ -809,7 +809,7 @@ export default function Home() {
                 disabled={busy || previewBusy || retryingSameGeneration}
                 maxLength={10_000}
                 required
-                placeholder="Paste the complete narration exactly as you want it spoken. Aim for about 60–90 seconds."
+                placeholder="Paste the narration exactly as you want it spoken. 30–90 seconds is accepted; 60–90 is preferred."
               />
               <div className="manual-script-meta">
                 <span>{manualWordCount} words · {manualEstimatedDuration === null ? 'loading configured pace…' : `approx. ${manualEstimatedDuration} sec at ${estimatedWordsPerMinute} words/min`}</span>
@@ -860,7 +860,7 @@ export default function Home() {
                 <div className="script-preview-meta">
                   <span>{scriptPreview.preview.preflight.scriptWordCount} words</span>
                   <span>{scriptPreview.preview.scenes.length} scenes</span>
-                  <span>Target 60–90 sec</span>
+                  <span>Accepted 30–90 sec · preferred 60–90</span>
                 </div>
                 <div className="script-preview-brief">
                   <strong>{scriptPreview.mode === 'manual' ? 'Visual direction / brief' : 'Creative prompt used'}</strong>
@@ -962,7 +962,7 @@ export default function Home() {
 
       <footer className="page-footer">
         <span>Clear ideas. Thoughtful visuals. Made for learning.</span>
-        <span>60–90 seconds&nbsp; · &nbsp;Vertical video</span>
+        <span>30–90 sec accepted&nbsp; · &nbsp;Vertical video</span>
       </footer>
     </>
   );

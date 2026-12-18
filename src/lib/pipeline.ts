@@ -516,8 +516,8 @@ export async function generateReel(input: ReelGenerationInput, stepRunner?: Dura
         scenes,
         actualDurationSeconds: Math.round(durationSeconds * 10) / 10,
       });
-      if (durationSeconds < 60 || durationSeconds > 90) {
-        throw new Error(`The generated voiceover is ${Math.round(durationSeconds)} seconds. Try a more focused prompt to keep the Reel near 60–90 seconds.`);
+      if (durationSeconds < 30 || durationSeconds > 90) {
+        throw new Error(`The generated voiceover is ${Math.round(durationSeconds)} seconds. Reel narration must be between 30 and 90 seconds.`);
       }
       await ensureStagedGenerationArtifact(speechMetadata.artifactJobId, 'audio.mp3', audioPath, getMediaObjectKey(mediaId, 'audio'));
       const savedAudio = await createMediaAssetRecords({

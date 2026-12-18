@@ -1,6 +1,8 @@
 import type { ReelPlan, VisualType } from './types';
 
 const VISUAL_TYPES: VisualType[] = ['process', 'cycle', 'compare', 'concept'];
+const MIN_ACCEPTED_SECONDS = 30;
+const MAX_ACCEPTED_SECONDS = 90;
 const STOP_WORDS = new Set([
   'a', 'an', 'and', 'are', 'as', 'at', 'be', 'been', 'but', 'by', 'for', 'from', 'has', 'have',
   'how', 'in', 'into', 'is', 'it', 'its', 'of', 'on', 'or', 'our', 'that', 'the', 'their', 'them',
@@ -48,16 +50,17 @@ export function createManualReelPlan(input: {
       ? input.wordsPerMinute
       : 141;
   const scriptWordCount = countWords(script);
-  const estimatedDurationSeconds = Math.round((scriptWordCount / wordsPerMinute) * 60 * 10) / 10;
+  const preciseDurationSeconds = (scriptWordCount / wordsPerMinute) * 60;
+  const estimatedDurationSeconds = Math.round(preciseDurationSeconds * 10) / 10;
   const targetWordRange = {
     min: Math.ceil(wordsPerMinute),
     max: Math.floor((wordsPerMinute * 90) / 60),
   };
 
-  if (estimatedDurationSeconds < 60 || estimatedDurationSeconds > 90) {
+  if (preciseDurationSeconds < MIN_ACCEPTED_SECONDS || preciseDurationSeconds > MAX_ACCEPTED_SECONDS) {
     throw new Error(
       `This narration is about ${Math.round(estimatedDurationSeconds)} seconds at the selected voice’s estimated pace. `
-      + 'Use a script estimated between 60 and 90 seconds; ElevenLabs was not called.',
+      + 'Use a script estimated between 30 and 90 seconds; ElevenLabs was not called.',
     );
   }
 
