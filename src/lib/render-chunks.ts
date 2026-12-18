@@ -1,5 +1,6 @@
 export const RENDER_FPS = 30;
 export const RENDER_CHUNK_FRAMES = 240;
+export const RENDER_CHUNK_CONCURRENCY = 2;
 export const MAX_RENDER_CHUNKS = 12;
 const MAX_RENDER_FRAMES = 90 * RENDER_FPS;
 
