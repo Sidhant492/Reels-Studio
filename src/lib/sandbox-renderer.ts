@@ -98,6 +98,7 @@ export async function renderInVercelSandbox(input: {
   const sandbox = await createRenderSandbox(true);
 
   try {
+    // Render with half the sandbox CPUs and overlap encoding with frame capture to reduce chunk latency.
     const renderScript = Buffer.from([
       "import { readFile } from 'node:fs/promises';",
       "import { renderMedia, selectComposition } from '@remotion/renderer';",
@@ -105,7 +106,7 @@ export async function renderInVercelSandbox(input: {
       `const serveUrl = '${SANDBOX_ROOT}/bundle';`,
       "const composition = await selectComposition({ serveUrl, id: 'EducationalReel', inputProps: input.inputProps });",
       'const isChunk = Array.isArray(input.frameRange);',
-      `await renderMedia({ composition, serveUrl, codec: isChunk ? 'h264-ts' : 'h264', outputLocation: isChunk ? '${SANDBOX_ROOT}/render.ts' : '${SANDBOX_ROOT}/render.mp4', inputProps: input.inputProps, audioCodec: 'aac', disableSharedMemoryCapture: true, concurrency: 1, disallowParallelEncoding: true, ...(isChunk ? { frameRange: input.frameRange, compositionStart: 0, separateAudioTo: '${SANDBOX_ROOT}/render.aac', forSeamlessAacConcatenation: true, enforceAudioTrack: true, numberOfGifLoops: null } : {}) });`,
+      `await renderMedia({ composition, serveUrl, codec: isChunk ? 'h264-ts' : 'h264', outputLocation: isChunk ? '${SANDBOX_ROOT}/render.ts' : '${SANDBOX_ROOT}/render.mp4', inputProps: input.inputProps, audioCodec: 'aac', disableSharedMemoryCapture: false, concurrency: '50%', disallowParallelEncoding: false, ...(isChunk ? { frameRange: input.frameRange, compositionStart: 0, separateAudioTo: '${SANDBOX_ROOT}/render.aac', forSeamlessAacConcatenation: true, enforceAudioTrack: true, numberOfGifLoops: null } : {}) });`,
     ].join('\n'));
     await runChecked(sandbox, 'mkdir', ['-p', SANDBOX_ROOT, `${SANDBOX_ROOT}/bundle`], 'Preparing the render workspace', '/tmp');
     const files = await collectBundleFiles(input.bundleDirectory);
