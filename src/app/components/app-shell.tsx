@@ -5,6 +5,7 @@ import { usePathname, useRouter } from 'next/navigation';
 import { useState, type ReactNode } from 'react';
 import { authClient } from '@/lib/auth-client';
 import type { WorkspaceRole } from '@/lib/workspace';
+import { ThemeToggle } from './theme-provider';
 
 type NavItem = { href: string; label: string; icon: 'create' | 'projects' | 'voice' | 'settings' };
 
@@ -53,6 +54,7 @@ export default function AppShell({ children, user, workspace, role }: AppShellPr
           <button className="sign-out-button" type="button" onClick={signOut} disabled={signingOut}>
             {signingOut ? 'Signing out…' : 'Sign out'}
           </button>
+          <ThemeToggle />
         </div>
       </header>
       <div className="app-layout">
