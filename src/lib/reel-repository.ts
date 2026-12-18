@@ -682,6 +682,27 @@ export async function startGenerationStep(workspaceIdValue: string, jobIdValue: 
   if (!result.matchedCount) throw new Error('Generation job is no longer active.');
 }
 
+export async function refreshGenerationStep(workspaceIdValue: string, jobIdValue: string, step: GenerationStep) {
+  const db = await getMongoDb();
+  const result = await db.collection('generation_jobs').updateOne(
+    {
+      _id: toObjectId(jobIdValue),
+      workspaceId: toObjectId(workspaceIdValue),
+      status: { $in: ['queued', 'running'] },
+    },
+    {
+      $set: {
+        status: 'running',
+        currentStep: step,
+        updatedAt: new Date(),
+        'steps.$[step].status': 'running',
+      },
+    },
+    { arrayFilters: [{ 'step.name': step }] },
+  );
+  if (!result.matchedCount) throw new Error('Generation job is no longer active.');
+}
+
 export async function finishGenerationStep(workspaceIdValue: string, jobIdValue: string, step: GenerationStep) {
   const db = await getMongoDb();
   const now = new Date();

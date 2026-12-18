@@ -3,15 +3,33 @@ import { createReadStream, createWriteStream } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { pipeline } from 'node:stream/promises';
 import type { S3Client } from '@aws-sdk/client-s3';
+import { getRenderChunkArtifactNames, MAX_RENDER_CHUNKS } from './render-chunks';
 
 export const MEDIA_URL_TTL_SECONDS = 300;
 
-export type GenerationArtifactName = 'speech.json' | 'audio.mp3' | 'video.mp4';
-const GENERATION_ARTIFACT_CONTENT_TYPES: Record<GenerationArtifactName, string> = {
+export type GenerationArtifactName =
+  | 'speech.json'
+  | 'audio.mp3'
+  | 'video.mp4'
+  | `render-video-${string}.ts`
+  | `render-audio-${string}.aac`;
+const GENERATION_ARTIFACT_CONTENT_TYPES: Record<'speech.json' | 'audio.mp3' | 'video.mp4', string> = {
   'speech.json': 'application/json',
   'audio.mp3': 'audio/mpeg',
   'video.mp4': 'video/mp4',
 };
+
+function getGenerationArtifactContentType(name: GenerationArtifactName) {
+  if (Object.hasOwn(GENERATION_ARTIFACT_CONTENT_TYPES, name)) {
+    return GENERATION_ARTIFACT_CONTENT_TYPES[name as keyof typeof GENERATION_ARTIFACT_CONTENT_TYPES];
+  }
+
+  const videoMatch = /^render-video-(\d{3})\.ts$/.exec(name);
+  const audioMatch = /^render-audio-(\d{3})\.aac$/.exec(name);
+  const match = videoMatch || audioMatch;
+  if (!match || Number(match[1]) >= MAX_RENDER_CHUNKS) throw new Error('Invalid generation artifact name.');
+  return videoMatch ? 'video/mp2t' : 'audio/aac';
+}
 
 type R2Config = {
   accountId: string;
@@ -134,7 +152,7 @@ export function getMediaObjectKey(mediaId: string, kind: 'audio' | 'video') {
 
 export function getGenerationArtifactObjectKey(jobId: string, name: GenerationArtifactName) {
   if (!/^[0-9a-f]{24}$/i.test(jobId)) throw new Error('Invalid generation job identifier.');
-  if (!Object.hasOwn(GENERATION_ARTIFACT_CONTENT_TYPES, name)) throw new Error('Invalid generation artifact name.');
+  getGenerationArtifactContentType(name);
   return `generation-artifacts/${jobId}/${name}`;
 }
 
@@ -153,7 +171,7 @@ export async function uploadGenerationArtifact(jobId: string, name: GenerationAr
     Key: objectKey,
     Body: createReadStream(filePath),
     ContentLength: info.size,
-    ContentType: GENERATION_ARTIFACT_CONTENT_TYPES[name],
+    ContentType: getGenerationArtifactContentType(name),
     CacheControl: 'private, no-store',
   }));
   return objectKey;
@@ -188,6 +206,10 @@ export async function deleteGenerationArtifacts(jobId: string) {
   }
 
   const names: GenerationArtifactName[] = ['speech.json', 'audio.mp3', 'video.mp4'];
+  for (let index = 0; index < MAX_RENDER_CHUNKS; index += 1) {
+    const chunkNames = getRenderChunkArtifactNames(index);
+    names.push(chunkNames.video, chunkNames.audio);
+  }
   const results = await Promise.allSettled(names.map((name) => (
     deleteObjectWithRetry(config, getGenerationArtifactObjectKey(jobId, name))
   )));
