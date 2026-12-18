@@ -1,13 +1,96 @@
 import { NextResponse } from 'next/server';
 import { createReelPlan, GeminiPlanGenerationError } from '@/lib/gemini';
 import { createManualReelPlan, getEstimatedWordsPerMinute } from '@/lib/manual-plan';
-import { beginLlmUsageEvent, createWorkspacePlanPreview, finalizeLlmUsageEvent } from '@/lib/reel-repository';
+import { beginLlmUsageEvent, createWorkspacePlanPreview, finalizeLlmUsageEvent, updateWorkspacePlanPreviewScenes } from '@/lib/reel-repository';
 import { createRequestId, logApiFailure } from '@/lib/observability';
 import { checkWorkspaceRateLimit, workspaceRateLimitResponse } from '@/lib/rate-limit';
 import { getWorkspaceAccess, hasTrustedRequestOrigin, workspaceAccessError } from '@/lib/workspace';
 import type { VisualType } from '@/lib/types';
 
 export const runtime = 'nodejs';
+
+type PreviewSceneEdit = { heading: string; onScreenText: string; visualType: 'process' | 'cycle' | 'compare' | 'concept'; visualLabels: string[] };
+const PREVIEW_VISUAL_TYPES = new Set(['process', 'cycle', 'compare', 'concept']);
+
+export async function PATCH(request: Request) {
+  const requestId = createRequestId();
+  if (!hasTrustedRequestOrigin(request)) {
+    return NextResponse.json({ error: 'UNTRUSTED_ORIGIN', message: 'Request origin was not accepted.', requestId }, { status: 403 });
+  }
+  const access = await getWorkspaceAccess(new Headers(request.headers), requestId, '/api/generate/preview PATCH');
+  if (access.status !== 'ok') return workspaceAccessError(access, requestId);
+  if (access.context.role === 'reviewer') {
+    return NextResponse.json({ error: 'ROLE_NOT_ALLOWED', message: 'Reviewers cannot edit Reel scene previews.', requestId }, { status: 403 });
+  }
+
+  const rateLimit = await checkWorkspaceRateLimit({
+    workspaceId: access.context.workspace.id,
+    userId: access.context.user.id,
+    action: 'scene_preview_edit',
+    limit: 30,
+    windowMs: 10 * 60 * 1000,
+  }, requestId);
+  if (rateLimit.status !== 'allowed') return workspaceRateLimitResponse(rateLimit, requestId);
+
+  let body: Record<string, unknown>;
+  try {
+    const rawBody = await request.text();
+    if (new TextEncoder().encode(rawBody).byteLength > 16_384) throw new Error('Request is too large.');
+    const parsed: unknown = JSON.parse(rawBody);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('Request body must be an object.');
+    body = parsed as Record<string, unknown>;
+  } catch {
+    return NextResponse.json({ error: 'VALIDATION_ERROR', message: 'Enter a valid JSON request under 16 KB.', requestId }, { status: 400 });
+  }
+  if (Object.keys(body).some((key) => !['previewId', 'scenes'].includes(key))
+    || typeof body.previewId !== 'string' || !/^[0-9a-f]{24}$/i.test(body.previewId)
+    || !Array.isArray(body.scenes) || body.scenes.length < 3 || body.scenes.length > 8) {
+    return NextResponse.json({ error: 'VALIDATION_ERROR', message: 'Provide a valid manual preview ID and 3–8 scene edits.', requestId }, { status: 422 });
+  }
+
+  const scenes: PreviewSceneEdit[] = [];
+  for (const scene of body.scenes) {
+    if (!scene || typeof scene !== 'object' || Array.isArray(scene)) {
+      return NextResponse.json({ error: 'VALIDATION_ERROR', message: 'Each scene edit must be an object.', requestId }, { status: 422 });
+    }
+    const value = scene as Record<string, unknown>;
+    if (Object.keys(value).some((key) => !['heading', 'onScreenText', 'visualType', 'visualLabels'].includes(key))) {
+      return NextResponse.json({ error: 'VALIDATION_ERROR', message: 'Scene edits can change only the heading, on-screen text, visual layout, and labels.', requestId }, { status: 422 });
+    }
+    const heading = typeof value.heading === 'string' ? value.heading.trim() : '';
+    const onScreenText = typeof value.onScreenText === 'string' ? value.onScreenText.trim() : '';
+    const visualType = typeof value.visualType === 'string' ? value.visualType : '';
+    const visualLabels = Array.isArray(value.visualLabels) && value.visualLabels.every((label) => typeof label === 'string')
+      ? value.visualLabels.map((label) => label.trim())
+      : [];
+    if (heading.length < 1 || heading.length > 100 || onScreenText.length < 1 || onScreenText.length > 160
+      || !PREVIEW_VISUAL_TYPES.has(visualType) || visualLabels.length < 2 || visualLabels.length > 4
+      || (visualType === 'compare' && visualLabels.length !== 2)
+      || visualLabels.some((label) => label.length < 1 || label.length > 60)) {
+      return NextResponse.json({ error: 'VALIDATION_ERROR', message: 'Use a 1–100 character heading, 1–160 character on-screen text, a supported layout, and 2–4 labels of 1–60 characters. Comparison scenes require exactly 2 labels.', requestId }, { status: 422 });
+    }
+    scenes.push({ heading, onScreenText, visualType: visualType as PreviewSceneEdit['visualType'], visualLabels });
+  }
+
+  try {
+    const result = await updateWorkspacePlanPreviewScenes({
+      workspaceId: access.context.workspace.id,
+      userId: access.context.user.id,
+      previewId: body.previewId,
+      scenes,
+    });
+    if (result.kind === 'not_found') {
+      return NextResponse.json({ error: 'SCRIPT_PREVIEW_EXPIRED', message: 'This manual preview expired. Prepare a fresh preview before generating.', requestId }, { status: 404 });
+    }
+    if (result.kind === 'invalid_preview') {
+      return NextResponse.json({ error: 'SCRIPT_PREVIEW_INVALID', message: 'This preview cannot accept scene edits. Prepare a fresh preview.', requestId }, { status: 409 });
+    }
+    return NextResponse.json({ saved: true, requestId }, { headers: { 'cache-control': 'private, no-store' } });
+  } catch (error) {
+    logApiFailure(requestId, '/api/generate/preview PATCH', error);
+    return NextResponse.json({ error: 'SCENE_PREVIEW_SAVE_FAILED', message: 'Could not save scene edits. Your changes remain on this screen. Try again.', requestId }, { status: 503 });
+  }
+}
 
 export async function POST(request: Request) {
   const requestId = createRequestId();
