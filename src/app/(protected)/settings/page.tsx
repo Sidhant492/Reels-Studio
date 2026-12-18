@@ -172,9 +172,9 @@ export default function SettingsPage() {
           <section className="settings-card output-card">
             <div className="settings-card-heading"><div><span className="section-number">02</span><div><h2>Reel format</h2><p>Optimized for social video.</p></div></div></div>
             <div className="setting-summary"><span>Aspect ratio</span><strong>9:16 portrait</strong></div>
-            <div className="setting-summary"><span>Duration</span><strong>60–90 seconds</strong></div>
+            <div className="setting-summary"><span>Accepted narration</span><strong>30–90 seconds</strong></div>
             <div className="setting-summary"><span>Resolution</span><strong>1080 × 1920</strong></div>
-            <p className="fixed-format-note">These defaults are fixed for the current ReelStudio prototype.</p>
+            <p className="fixed-format-note">The planner prefers 60–90 seconds. Narration under 30 seconds or over 90 seconds is rejected before voiceover when estimated from your script.</p>
           </section>
 
           <section className="privacy-card">

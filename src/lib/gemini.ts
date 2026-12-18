@@ -4,7 +4,7 @@ import { emptyLlmUsage, mergeLlmUsage, requestStructuredJson, LlmProviderError }
 const DEFAULT_WORDS_PER_MINUTE = 141;
 const MIN_ESTIMATED_SECONDS = 72;
 const MAX_ESTIMATED_SECONDS = 81;
-const MIN_ACCEPTED_SECONDS = 60;
+const MIN_ACCEPTED_SECONDS = 30;
 const MAX_ACCEPTED_SECONDS = 90;
 const MAX_PLAN_ATTEMPTS = 2;
 
@@ -47,7 +47,7 @@ function buildPrompt(
     '',
     'Requirements:',
     '- The complete spoken narration must contain ' + minWords + ' to ' + maxWords + ' words. Aim near the midpoint.',
-    '- For the selected voice, use an estimated speaking rate of ' + wordsPerMinute + ' words per minute. This word range estimates about ' + estimatedMinSeconds + ' to ' + estimatedMaxSeconds + ' seconds of speech, leaving margin inside the required 60 to 90 second range.',
+    '- For the selected voice, use an estimated speaking rate of ' + wordsPerMinute + ' words per minute. This word range estimates about ' + estimatedMinSeconds + ' to ' + estimatedMaxSeconds + ' seconds of speech, aiming for 60 to 90 seconds. Narration estimated between 30 and 90 seconds is accepted.',
     '- Count only the narration formed by joining scene narration in order. Do not count the title, headings, on-screen text, or visual labels.',
     '- Explain one useful idea clearly, with a simple opening hook and a concise ending. Do not add filler to meet the word count.',
     '- Use 5 to 8 scenes. Each scene must have narration; joining scene narration in order must form the complete spoken script.',
@@ -238,11 +238,12 @@ export async function createReelPlan(
 
     const sceneScript = value.scenes.map((scene) => scene.narration.trim()).join(' ');
     const wordCount = countWords(sceneScript);
-    const estimatedDurationSeconds = Math.round((wordCount / wordsPerMinute) * 60 * 10) / 10;
+    const preciseDurationSeconds = (wordCount / wordsPerMinute) * 60;
+    const estimatedDurationSeconds = Math.round(preciseDurationSeconds * 10) / 10;
     const isInPreferredWordRange = wordCount >= minWords && wordCount <= maxWords;
     const isShortButWithinDurationLimit = wordCount < minWords
-      && estimatedDurationSeconds >= MIN_ACCEPTED_SECONDS
-      && estimatedDurationSeconds <= MAX_ACCEPTED_SECONDS;
+      && preciseDurationSeconds >= MIN_ACCEPTED_SECONDS
+      && preciseDurationSeconds <= MAX_ACCEPTED_SECONDS;
     if (isInPreferredWordRange || isShortButWithinDurationLimit) {
       return {
         title: value.title,
@@ -265,7 +266,7 @@ export async function createReelPlan(
       throw new GeminiPlanGenerationError(
         'The model produced ' + wordCount + ' spoken words after ' + MAX_PLAN_ATTEMPTS
         + ' drafts (' + estimatedDurationSeconds + ' seconds estimated); it did not meet the preferred '
-        + minWords + ' to ' + maxWords + ' words or the 60–90 second acceptance window'
+        + minWords + ' to ' + maxWords + ' words or the accepted 30–90 second duration range'
         + '. ElevenLabs was not called, so no voiceover credits were used.',
         usageSnapshot(),
       );
@@ -276,5 +277,5 @@ export async function createReelPlan(
       + ' spoken words while keeping the facts accurate and the narration concise.';
   }
 
-  throw new GeminiPlanGenerationError('The model could not create a script within the target duration range.', usageSnapshot());
+  throw new GeminiPlanGenerationError('The model could not create a script in the accepted 30–90 second duration range.', usageSnapshot());
 }
