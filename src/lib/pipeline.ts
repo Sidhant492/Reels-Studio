@@ -17,6 +17,7 @@ import { combineChunksInVercelSandbox, renderInVercelSandbox, shouldUseVercelSan
 import {
   createRenderFrameRanges,
   getRenderChunkArtifactNames,
+  RENDER_CHUNK_CONCURRENCY,
   RENDER_CHUNK_FRAMES,
   RENDER_FPS,
 } from './render-chunks';
@@ -223,13 +224,16 @@ export async function generateReel(input: ReelGenerationInput, stepRunner?: Dura
 
   async function renderVideoWithDurableChunks(
     inputProps: { title: string; scenes: TimedScene[]; audioSrc: string; durationSeconds: number },
-    stageAudio: () => Promise<void>,
+    stageAudio: (chunkIndex?: number) => Promise<{
+      renderPublicDir: string;
+      inputProps: { title: string; scenes: TimedScene[]; audioSrc: string; durationSeconds: number };
+    }>,
   ) {
     if (!shouldUseVercelSandbox()) {
       await runStep('generation-rendering', async () => {
         await beginStep('rendering');
-        await stageAudio();
-        await renderBundledVideo({ renderPublicDir, inputProps, outputPath: videoPath });
+        const staged = await stageAudio();
+        await renderBundledVideo({ ...staged, outputPath: videoPath });
         await uploadGenerationArtifact(input.jobId, 'video.mp4', videoPath);
         await finishStep('rendering');
       });
@@ -241,31 +245,37 @@ export async function generateReel(input: ReelGenerationInput, stepRunner?: Dura
     activeStep = 'rendering';
     await runStep('generation-rendering-chunks-v2-start', () => beginStep('rendering'));
 
-    for (const [index, frameRange] of frameRanges.entries()) {
-      activeStep = 'rendering';
-      await runStep(`generation-rendering-chunk-${String(index).padStart(3, '0')}`, async () => {
-        await refreshGenerationStep(input.workspaceId, input.jobId, 'rendering');
-        await stageAudio();
-        const names = getRenderChunkArtifactNames(index);
-        const chunkVideoPath = path.join(generationArtifactDir, names.video);
-        const chunkAudioPath = path.join(generationArtifactDir, names.audio);
-        try {
-          await renderBundledVideoChunk({
-            renderPublicDir,
-            inputProps,
-            frameRange,
-            outputPath: chunkVideoPath,
-            audioOutputPath: chunkAudioPath,
-          });
-          await uploadGenerationArtifact(input.jobId, names.video, chunkVideoPath);
-          await uploadGenerationArtifact(input.jobId, names.audio, chunkAudioPath);
-        } finally {
-          await Promise.all([
-            rm(chunkVideoPath, { force: true }),
-            rm(chunkAudioPath, { force: true }),
-          ]);
-        }
-      });
+    for (let batchStart = 0; batchStart < frameRanges.length; batchStart += RENDER_CHUNK_CONCURRENCY) {
+      const batch = frameRanges.slice(batchStart, batchStart + RENDER_CHUNK_CONCURRENCY);
+      const results = await Promise.allSettled(batch.map(([startFrame, endFrame]) => {
+        const index = Math.floor(startFrame / RENDER_CHUNK_FRAMES);
+        const frameRange: [number, number] = [startFrame, endFrame];
+        activeStep = 'rendering';
+        return runStep('generation-rendering-chunk-' + String(index).padStart(3, '0'), async () => {
+          await refreshGenerationStep(input.workspaceId, input.jobId, 'rendering');
+          const staged = await stageAudio(index);
+          const names = getRenderChunkArtifactNames(index);
+          const chunkVideoPath = path.join(generationArtifactDir, names.video);
+          const chunkAudioPath = path.join(generationArtifactDir, names.audio);
+          try {
+            await renderBundledVideoChunk({
+              ...staged,
+              frameRange,
+              outputPath: chunkVideoPath,
+              audioOutputPath: chunkAudioPath,
+            });
+            await uploadGenerationArtifact(input.jobId, names.video, chunkVideoPath);
+            await uploadGenerationArtifact(input.jobId, names.audio, chunkAudioPath);
+          } finally {
+            await Promise.all([
+              rm(chunkVideoPath, { force: true }),
+              rm(chunkAudioPath, { force: true }),
+            ]);
+          }
+        });
+      }));
+      const failure = results.find((result): result is PromiseRejectedResult => result.status === 'rejected');
+      if (failure) throw failure.reason;
     }
 
     activeStep = 'rendering';
@@ -309,9 +319,6 @@ export async function generateReel(input: ReelGenerationInput, stepRunner?: Dura
     generationArtifactDir = getGenerationArtifactDirectory(input.jobId);
     await mkdir(generationArtifactDir, { recursive: true });
     renderPublicDir = path.join(privateDir, 'render-input', mediaId);
-    const renderAssetsDir = path.join(renderPublicDir, 'generated');
-    await mkdir(renderAssetsDir, { recursive: true });
-    const renderAudioPath = path.join(renderAssetsDir, mediaId + '.mp3');
     const speechArtifactPath = path.join(generationArtifactDir, 'speech.json');
 
     if (input.mode === 'render_only') {
@@ -327,17 +334,30 @@ export async function generateReel(input: ReelGenerationInput, stepRunner?: Dura
         durationSeconds: saved.durationSeconds,
       };
 
-      await renderVideoWithDurableChunks(inputProps, async () => {
+      await renderVideoWithDurableChunks(inputProps, async (chunkIndex) => {
+        const targetPublicDir = chunkIndex === undefined
+          ? renderPublicDir
+          : path.join(renderPublicDir, 'chunk-' + String(chunkIndex).padStart(3, '0'));
+        const targetAudioPath = path.join(targetPublicDir, 'generated', mediaId + '.mp3');
+        const sourceAudioPath = chunkIndex === undefined
+          ? audioPath
+          : path.join(generationArtifactDir, 'render-source-' + String(chunkIndex).padStart(3, '0') + '.mp3');
         if (saved.audioAsset.provider === 'r2' && saved.audioAsset.objectKey) {
-          await downloadPrivateMediaObject(saved.audioAsset.objectKey, audioPath);
+          await downloadPrivateMediaObject(saved.audioAsset.objectKey, sourceAudioPath);
         } else if (saved.audioAsset.provider === 'local') {
-          const sourceAudioPath = path.join(privateDir, `${saved.audioAsset.mediaId}.mp3`);
-          await copyFile(sourceAudioPath, audioPath);
+          const localSourceAudioPath = path.join(privateDir, saved.audioAsset.mediaId + '.mp3');
+          if (path.resolve(localSourceAudioPath) !== path.resolve(sourceAudioPath)) {
+            await copyFile(localSourceAudioPath, sourceAudioPath);
+          }
         } else {
           throw new Error('The saved narration asset uses an unsupported storage provider.');
         }
-        await mkdir(renderAssetsDir, { recursive: true });
-        await copyFile(audioPath, renderAudioPath);
+        await mkdir(path.dirname(targetAudioPath), { recursive: true });
+        await copyFile(sourceAudioPath, targetAudioPath);
+        return {
+          renderPublicDir: targetPublicDir,
+          inputProps: { ...inputProps, audioSrc: 'generated/' + mediaId + '.mp3' },
+        };
       });
 
       const assets = await runStep('generation-recording-media', async () => {
@@ -522,10 +542,21 @@ export async function generateReel(input: ReelGenerationInput, stepRunner?: Dura
       durationSeconds,
     };
 
-    await renderVideoWithDurableChunks(inputProps, async () => {
-      await ensureStagedGenerationArtifact(speechMetadata.artifactJobId, 'audio.mp3', audioPath, getMediaObjectKey(mediaId, 'audio'));
-      await mkdir(renderAssetsDir, { recursive: true });
-      await copyFile(audioPath, renderAudioPath);
+    await renderVideoWithDurableChunks(inputProps, async (chunkIndex) => {
+      const targetPublicDir = chunkIndex === undefined
+        ? renderPublicDir
+        : path.join(renderPublicDir, 'chunk-' + String(chunkIndex).padStart(3, '0'));
+      const targetAudioPath = path.join(targetPublicDir, 'generated', mediaId + '.mp3');
+      const sourceAudioPath = chunkIndex === undefined
+        ? audioPath
+        : path.join(generationArtifactDir, 'render-source-' + String(chunkIndex).padStart(3, '0') + '.mp3');
+      await ensureStagedGenerationArtifact(speechMetadata.artifactJobId, 'audio.mp3', sourceAudioPath, getMediaObjectKey(mediaId, 'audio'));
+      await mkdir(path.dirname(targetAudioPath), { recursive: true });
+      await copyFile(sourceAudioPath, targetAudioPath);
+      return {
+        renderPublicDir: targetPublicDir,
+        inputProps: { ...inputProps, audioSrc: 'generated/' + mediaId + '.mp3' },
+      };
     });
 
     const assets = await runStep('generation-recording-media', async () => {
