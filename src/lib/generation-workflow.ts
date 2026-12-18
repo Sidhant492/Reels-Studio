@@ -36,6 +36,13 @@ export const generateReelWorkflow = inngest.createFunction(
       const original = (event.data as { event?: { data?: GenerationEventData } }).event;
       const data = original?.data;
       if (!data || typeof data.jobId !== 'string' || typeof data.workspaceId !== 'string') return;
+      console.error(JSON.stringify({
+        level: 'error',
+        event: 'generation_workflow_failed',
+        jobId: data.jobId,
+        errorName: error instanceof Error ? error.name : 'UnknownError',
+        timestamp: new Date().toISOString(),
+      }));
       await step.run('record-generation-failure', () => failGeneration({
         workspaceId: data.workspaceId,
         reelId: data.reelId,
