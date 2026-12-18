@@ -3,7 +3,7 @@ import { readFile, rm, stat, unlink } from 'node:fs/promises';
 import { ObjectId } from 'mongodb';
 import { getMongoDb } from './mongodb';
 import { getWorkspaceInstagramPublication } from './instagram';
-import type { ReelPlan, TimedScene } from './types';
+import type { ReelPlan, TimedScene, VisualType } from './types';
 import { getGenerationArtifactDirectory, getPrivateMediaPath } from './media-storage';
 import { deleteGenerationArtifacts, hasR2StorageConfigured, removePrivateMediaObject, uploadPrivateMedia } from './r2-storage';
 
@@ -111,6 +111,49 @@ export async function createWorkspacePlanPreview(input: {
     expiresAt,
   });
   return { previewId: previewId.toHexString(), expiresAt };
+}
+
+export type PlanPreviewSceneEdits = {
+  heading: string;
+  onScreenText: string;
+  visualType: VisualType;
+  visualLabels: string[];
+};
+
+export async function updateWorkspacePlanPreviewScenes(input: {
+  workspaceId: string;
+  userId: string;
+  previewId: string;
+  scenes: PlanPreviewSceneEdits[];
+}) {
+  if (!ObjectId.isValid(input.workspaceId) || !ObjectId.isValid(input.previewId)) return { kind: 'not_found' as const };
+  await ensureReelIndexes();
+  const workspaceId = toObjectId(input.workspaceId);
+  const previewId = toObjectId(input.previewId);
+  const previews = (await getMongoDb()).collection('generation_plan_previews');
+  const filter = {
+    _id: previewId,
+    workspaceId,
+    createdBy: input.userId,
+    status: 'ready',
+    mode: 'manual',
+    expiresAt: { $gt: new Date() },
+  };
+  const preview = await previews.findOne(filter);
+  if (!preview) return { kind: 'not_found' as const };
+  const plan = preview.plan as ReelPlan | undefined;
+  if (!plan || !Array.isArray(plan.scenes) || plan.scenes.length !== input.scenes.length) {
+    return { kind: 'invalid_preview' as const };
+  }
+  const updatedPlan: ReelPlan = {
+    ...plan,
+    scenes: plan.scenes.map((scene, index) => ({
+      ...scene,
+      ...input.scenes[index],
+    })),
+  };
+  const result = await previews.updateOne(filter, { $set: { plan: updatedPlan, updatedAt: new Date() } });
+  return result.matchedCount ? { kind: 'saved' as const } : { kind: 'not_found' as const };
 }
 
 export async function createGenerationRecords(input: StartGenerationInput) {

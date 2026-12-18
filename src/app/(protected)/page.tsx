@@ -6,9 +6,12 @@ import { DEFAULT_PREFERENCES, type SavedProject } from '@/lib/reel-types';
 import { loadAccountPreferences } from '@/lib/legacy-preference-migration';
 
 type Voice = { voice_id: string; name: string; labels?: Record<string, string> };
+type SceneVisualType = 'process' | 'cycle' | 'compare' | 'concept';
+const SCENE_VISUAL_TYPES: SceneVisualType[] = ['process', 'cycle', 'compare', 'concept'];
 type Reel = SavedProject;
 type GenerationPayload = { topic: string; generationPrompt?: string; planPreviewId?: string; mode?: 'ai' | 'manual'; voiceId: string; audience: string; tone: string };
 type ScriptPreview = {
+  sceneEditsSaved?: boolean;
   previewId: string;
   expiresAt: string;
   topic: string;
@@ -19,7 +22,7 @@ type ScriptPreview = {
   preview: {
     title: string;
     script: string;
-    scenes: Array<{ heading: string; narration: string; onScreenText: string; visualType: string; visualLabels: string[] }>;
+    scenes: Array<{ heading: string; narration: string; onScreenText: string; visualType: SceneVisualType; visualLabels: string[] }>;
     preflight: { scriptWordCount: number; estimatedDurationSeconds: number; targetWordRange: { min: number; max: number } };
   };
 };
@@ -36,7 +39,9 @@ function isScriptPreview(value: unknown): value is ScriptPreview {
     && (preview.mode === 'ai' || preview.mode === 'manual')
     && !!preview.preview && typeof preview.preview.title === 'string' && typeof preview.preview.script === 'string'
     && Array.isArray(preview.preview.scenes)
-    && preview.preview.scenes.every((scene) => scene && typeof scene.heading === 'string' && typeof scene.narration === 'string' && typeof scene.onScreenText === 'string')
+    && preview.preview.scenes.every((scene) => scene && typeof scene.heading === 'string' && typeof scene.narration === 'string'
+      && typeof scene.onScreenText === 'string' && SCENE_VISUAL_TYPES.includes(scene.visualType)
+      && Array.isArray(scene.visualLabels) && scene.visualLabels.every((label) => typeof label === 'string'))
     && typeof preview.preview.preflight?.scriptWordCount === 'number'
     && typeof preview.preview.preflight?.estimatedDurationSeconds === 'number';
 }
@@ -154,6 +159,9 @@ export default function Home() {
   const [promptFinalized, setPromptFinalized] = useState(false);
   const [promptError, setPromptError] = useState('');
   const [scriptPreview, setScriptPreview] = useState<ScriptPreview | null>(null);
+  const [sceneEditsDirty, setSceneEditsDirty] = useState(false);
+  const [sceneEditsSaving, setSceneEditsSaving] = useState(false);
+  const [sceneEditError, setSceneEditError] = useState('');
   const [previewBusy, setPreviewBusy] = useState(false);
   const [previewError, setPreviewError] = useState('');
   const [voices, setVoices] = useState<Voice[]>([]);
@@ -194,10 +202,14 @@ export default function Home() {
       setTone(pending.payload.tone);
       setVoiceId(pending.payload.voiceId);
       setScriptPreview(pending.scriptPreview || null);
+      setSceneEditsDirty(pending.scriptPreview?.mode === 'manual' && pending.scriptPreview.sceneEditsSaved === false);
+      setSceneEditError('');
       setStatus('A previous request may still be running. Retrying will reuse the same generation.');
     } else if (savedPreview) {
       setGenerationMode(savedPreview.mode);
       setScriptPreview(savedPreview);
+      setSceneEditsDirty(savedPreview.mode === 'manual' && savedPreview.sceneEditsSaved === false);
+      setSceneEditError('');
       setTopic(savedPreview.topic);
       setWorkingPrompt(savedPreview.generationPrompt);
       if (savedPreview.mode === 'manual') {
@@ -333,7 +345,68 @@ export default function Home() {
   function clearScriptPreview() {
     setScriptPreview(null);
     setPreviewError('');
+    setSceneEditsDirty(false);
+    setSceneEditsSaving(false);
+    setSceneEditError('');
     writeScriptPreview(null);
+  }
+
+  function updateManualScene(index: number, changes: Partial<ScriptPreview['preview']['scenes'][number]>) {
+    if (!scriptPreview || scriptPreview.mode !== 'manual' || retryingSameGeneration) return;
+    const next: ScriptPreview = {
+      ...scriptPreview,
+      sceneEditsSaved: false,
+      preview: {
+        ...scriptPreview.preview,
+        scenes: scriptPreview.preview.scenes.map((scene, sceneIndex) => sceneIndex === index ? { ...scene, ...changes } : scene),
+      },
+    };
+    setScriptPreview(next);
+    writeScriptPreview(next);
+    setSceneEditsDirty(true);
+    setSceneEditError('');
+  }
+
+  async function saveManualSceneEdits() {
+    if (!scriptPreview || scriptPreview.mode !== 'manual' || !sceneEditsDirty || sceneEditsSaving) return;
+    const scenes = scriptPreview.preview.scenes.map((scene) => ({
+      heading: scene.heading.trim(),
+      onScreenText: scene.onScreenText.trim(),
+      visualType: scene.visualType,
+      visualLabels: scene.visualLabels.map((label) => label.trim()).filter(Boolean),
+    }));
+    const invalidIndex = scenes.findIndex((scene) => scene.heading.length < 1 || scene.heading.length > 100
+      || scene.onScreenText.length < 1 || scene.onScreenText.length > 160
+      || !SCENE_VISUAL_TYPES.includes(scene.visualType)
+      || (scene.visualType === 'compare' ? scene.visualLabels.length !== 2 : scene.visualLabels.length < 2 || scene.visualLabels.length > 4)
+      || scene.visualLabels.some((label) => label.length < 1 || label.length > 60));
+    if (invalidIndex >= 0) {
+      const invalidScene = scenes[invalidIndex];
+      const labelCount = invalidScene.visualType === 'compare' ? 'exactly 2 comparison labels' : '2–4 labels';
+      setSceneEditError(`Scene ${invalidIndex + 1} needs a heading, on-screen text, a layout, and ${labelCount} of up to 60 characters.`);
+      return;
+    }
+
+    setSceneEditsSaving(true);
+    setSceneEditError('');
+    try {
+      const response = await fetch('/api/generate/preview', {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ previewId: scriptPreview.previewId, scenes }),
+      });
+      const data = await response.json() as { message?: string; error?: string };
+      if (!response.ok) throw new Error(data.message || data.error || 'Could not save scene edits.');
+      const saved: ScriptPreview = { ...scriptPreview, sceneEditsSaved: true };
+      setScriptPreview(saved);
+      writeScriptPreview(saved);
+      setSceneEditsDirty(false);
+      setStatus('Scene visuals are saved. Your narration remains unchanged.');
+    } catch (cause) {
+      setSceneEditError(cause instanceof Error ? cause.message : 'Could not save scene edits. Try again.');
+    } finally {
+      setSceneEditsSaving(false);
+    }
   }
 
   function resetPromptReview() {
@@ -431,6 +504,7 @@ export default function Home() {
       });
       const data = await response.json() as { previewId?: unknown; expiresAt?: unknown; topic?: unknown; generationPrompt?: unknown; audience?: unknown; tone?: unknown; mode?: unknown; preview?: unknown; message?: unknown; error?: unknown };
       const received = {
+        sceneEditsSaved: true,
         previewId: data.previewId,
         expiresAt: data.expiresAt,
         topic: data.topic,
@@ -445,6 +519,8 @@ export default function Home() {
       }
       setScriptPreview(received);
       writeScriptPreview(received);
+      setSceneEditsDirty(false);
+      setSceneEditError('');
       setReel(null);
       setError('');
       setStatus(generationMode === 'manual'
@@ -483,6 +559,10 @@ export default function Home() {
 
   async function generate() {
     const approvedPreview = scriptPreview;
+    if (!retryingSameGeneration && approvedPreview?.mode === 'manual' && sceneEditsDirty) {
+      setSceneEditError('Save your scene edits before generating so the Reel uses the version shown here.');
+      return;
+    }
     if (!retryingSameGeneration && (!approvedPreview || !voiceId || (generationMode === 'ai' && (!promptFinalized || workingPrompt.trim().length < 4)))) {
       setPreviewError(!approvedPreview ? 'Prepare and review the narration preview before generating a Reel.' : !voiceId ? 'Choose a voice before generating the Reel.' : 'Review and finalize Gemini’s prompt before generating a Reel.');
       return;
@@ -646,17 +726,17 @@ export default function Home() {
               id="topic"
               value={topic}
               onChange={(event) => handleTopicChange(event.target.value)}
-              disabled={busy || promptBusy || previewBusy || retryingSameGeneration}
+              disabled={busy || promptBusy || previewBusy || sceneEditsSaving || retryingSameGeneration}
               maxLength={800}
               required
               placeholder="For example, how do solar panels work?"
             />
 
             <div className="generation-mode-picker" role="group" aria-label="Choose how to prepare the narration">
-              <button type="button" className={generationMode === 'ai' ? 'generation-mode-option active' : 'generation-mode-option'} onClick={() => changeGenerationMode('ai')} disabled={busy || previewBusy || retryingSameGeneration}>
+              <button type="button" className={generationMode === 'ai' ? 'generation-mode-option active' : 'generation-mode-option'} onClick={() => changeGenerationMode('ai')} disabled={busy || previewBusy || sceneEditsSaving || retryingSameGeneration}>
                 <strong>AI-assisted</strong><span>Draft narration with Gemini</span>
               </button>
-              <button type="button" className={generationMode === 'manual' ? 'generation-mode-option active' : 'generation-mode-option'} onClick={() => changeGenerationMode('manual')} disabled={busy || previewBusy || retryingSameGeneration}>
+              <button type="button" className={generationMode === 'manual' ? 'generation-mode-option active' : 'generation-mode-option'} onClick={() => changeGenerationMode('manual')} disabled={busy || previewBusy || sceneEditsSaving || retryingSameGeneration}>
                 <strong>Use my script</strong><span>Skip Gemini for narration</span>
               </button>
             </div>
@@ -806,7 +886,7 @@ export default function Home() {
                   setManualScript(event.target.value);
                   clearScriptPreview();
                 }}
-                disabled={busy || previewBusy || retryingSameGeneration}
+                disabled={busy || previewBusy || sceneEditsSaving || retryingSameGeneration}
                 maxLength={10_000}
                 required
                 placeholder="Paste the narration exactly as you want it spoken. 30–90 seconds is accepted; 60–90 is preferred."
@@ -822,7 +902,7 @@ export default function Home() {
                   <select id="manual-visual-type" value={manualVisualType} onChange={(event) => {
                     setManualVisualType(event.target.value as typeof manualVisualType);
                     clearScriptPreview();
-                  }} disabled={busy || previewBusy || retryingSameGeneration}>
+                  }} disabled={busy || previewBusy || sceneEditsSaving || retryingSameGeneration}>
                     <option value="concept">Concept cards</option>
                     <option value="process">Process flow</option>
                     <option value="compare">Comparison</option>
@@ -838,7 +918,7 @@ export default function Home() {
                       setManualVisualPrompt(event.target.value);
                       clearScriptPreview();
                     }}
-                    disabled={busy || previewBusy || retryingSameGeneration}
+                    disabled={busy || previewBusy || sceneEditsSaving || retryingSameGeneration}
                     maxLength={800}
                     placeholder="For example: clean diagrams, warm colors, and a memorable final takeaway."
                   />
@@ -873,18 +953,76 @@ export default function Home() {
                 <div className="script-preview-scenes">
                   <h4>Scene plan</h4>
                   <ol>
-                    {scriptPreview.preview.scenes.map((scene, index) => (
-                      <li key={scene.heading + '-' + index}>
-                        <span className="scene-index">{String(index + 1).padStart(2, '0')}</span>
-                        <div><strong>{scene.heading}</strong><span className="script-scene-onscreen">On screen: {scene.onScreenText}</span><p>{scene.narration}</p></div>
-                      </li>
-                    ))}
+                    {scriptPreview.preview.scenes.map((scene, index) => {
+                      const labels = scene.visualLabels.map((label) => label.trim()).filter(Boolean);
+                      const editableLabels = Array.from({ length: scene.visualType === 'compare' ? 2 : 4 }, (_, labelIndex) => scene.visualLabels[labelIndex] || '');
+                      return (
+                        <li key={scene.heading + '-' + index} className={scriptPreview.mode === 'manual' ? 'manual-scene-card' : ''}>
+                          <span className="scene-index">{String(index + 1).padStart(2, '0')}</span>
+                          {scriptPreview.mode === 'manual' ? (
+                            <div className="manual-scene-editor-content">
+                              <div className="manual-scene-fields">
+                                <label htmlFor={`manual-scene-${index}-heading`}>Scene heading
+                                  <input id={`manual-scene-${index}-heading`} value={scene.heading} maxLength={100} disabled={sceneEditsSaving || retryingSameGeneration} onChange={(event) => updateManualScene(index, { heading: event.target.value })} />
+                                </label>
+                                <label htmlFor={`manual-scene-${index}-onscreen`}>On-screen text
+                                  <textarea id={`manual-scene-${index}-onscreen`} value={scene.onScreenText} maxLength={160} rows={3} disabled={sceneEditsSaving || retryingSameGeneration} onChange={(event) => updateManualScene(index, { onScreenText: event.target.value })} />
+                                </label>
+                                <label htmlFor={`manual-scene-${index}-layout`}>Animation layout
+                                  <select id={`manual-scene-${index}-layout`} value={scene.visualType} disabled={sceneEditsSaving || retryingSameGeneration} onChange={(event) => {
+                                    const visualType = event.target.value as SceneVisualType;
+                                    updateManualScene(index, { visualType, ...(visualType === 'compare' ? { visualLabels: scene.visualLabels.slice(0, 2) } : {}) });
+                                  }}>
+                                    <option value="concept">Concept map</option>
+                                    <option value="process">Process flow</option>
+                                    <option value="compare">Comparison</option>
+                                    <option value="cycle">Cycle</option>
+                                  </select>
+                                </label>
+                                <fieldset className="manual-scene-label-fields">
+                                  <legend>Diagram labels <span>{scene.visualType === 'compare' ? '2 comparison blocks' : '2–4 short text blocks'}</span></legend>
+                                  {editableLabels.map((label, labelIndex) => (
+                                    <label key={labelIndex} htmlFor={`manual-scene-${index}-label-${labelIndex}`}>Label {labelIndex + 1}
+                                      <input id={`manual-scene-${index}-label-${labelIndex}`} value={label} maxLength={60} disabled={sceneEditsSaving || retryingSameGeneration} onChange={(event) => {
+                                        const nextLabels = [...editableLabels];
+                                        nextLabels[labelIndex] = event.target.value;
+                                        updateManualScene(index, { visualLabels: nextLabels });
+                                      }} />
+                                    </label>
+                                  ))}
+                                </fieldset>
+                              </div>
+                              <aside className={`manual-scene-live-preview manual-scene-live-preview-${scene.visualType}`} aria-label={`Scene ${index + 1} visual preview`}>
+                                <span className="manual-scene-preview-kicker">Scene visual · {scene.visualType}</span>
+                                <strong className="manual-scene-preview-heading">{scene.heading || 'Scene heading'}</strong>
+                                <p className="manual-scene-preview-caption">{scene.onScreenText || 'On-screen text will appear here.'}</p>
+                                <div className={`manual-scene-preview-labels manual-scene-preview-layout-${scene.visualType}`}>
+                                  {(scene.visualType === 'compare' ? labels.slice(0, 2) : labels).map((label, labelIndex) => <span className={scene.visualType === 'concept' && labelIndex === 0 ? 'manual-scene-preview-core' : ''} key={labelIndex}>{label}</span>)}
+                                  {!labels.length && <span>Add diagram labels</span>}
+                                  {scene.visualType === 'compare' && <b className="manual-scene-preview-vs" aria-hidden="true">VS</b>}
+                                  {scene.visualType === 'cycle' && <b className="manual-scene-preview-cycle-mark" aria-hidden="true">↻</b>}
+                                </div>
+                                <span className="manual-scene-preview-footnote">Text and labels shown · Motion is applied during video render</span>
+                              </aside>
+                              <details className="manual-scene-narration">
+                                <summary>Scene narration · unchanged to preserve voice timing</summary>
+                                <p>{scene.narration}</p>
+                              </details>
+                            </div>
+                          ) : (
+                            <div><strong>{scene.heading}</strong><span className="script-scene-onscreen">On screen: {scene.onScreenText}</span><p>{scene.narration}</p></div>
+                          )}
+                        </li>
+                      );
+                    })}
                   </ol>
                 </div>
                 {previewError && <div className="error-box prompt-error" role="alert">{previewError}</div>}
+                {sceneEditError && <div className="error-box prompt-error" role="alert">{sceneEditError}</div>}
                 <div className="script-preview-actions">
-                  <button className="prompt-reset-button" type="button" onClick={() => { setPromptFinalized(false); clearScriptPreview(); }} disabled={busy || previewBusy || retryingSameGeneration}>{scriptPreview.mode === 'manual' ? 'Edit script & visuals' : 'Edit creative prompt'}</button>
-                  <button className="secondary-button" type="button" onClick={() => void previewScript()} disabled={busy || previewBusy || retryingSameGeneration}>
+                  <button className="prompt-reset-button" type="button" onClick={() => { setPromptFinalized(false); clearScriptPreview(); }} disabled={busy || previewBusy || sceneEditsSaving || retryingSameGeneration}>{scriptPreview.mode === 'manual' ? 'Edit script & visuals' : 'Edit creative prompt'}</button>
+                  {scriptPreview.mode === 'manual' && <button className="primary-button scene-save-button" type="button" onClick={() => void saveManualSceneEdits()} disabled={!sceneEditsDirty || sceneEditsSaving || busy || retryingSameGeneration}>{sceneEditsSaving ? 'Saving scenes…' : sceneEditsDirty ? 'Save scene edits' : 'Scene edits saved'}</button>}
+                  <button className="secondary-button" type="button" onClick={() => void previewScript()} disabled={busy || previewBusy || sceneEditsSaving || retryingSameGeneration}>
                     {previewBusy ? 'Preparing…' : 'Generate a fresh preview'}
                   </button>
                 </div>
@@ -894,11 +1032,11 @@ export default function Home() {
 
             <div className="generation-note">
               <span className="note-icon" aria-hidden="true">i</span>
-              <span>{retryingSameGeneration ? 'Retrying uses the saved script preview and request key to avoid duplicate generation.' : scriptPreview ? 'The approved script is ready. Continuing starts the selected voiceover and video rendering.' : generationMode === 'manual' ? 'Check the narration duration and scene layout before using any ElevenLabs credits.' : promptFinalized ? 'Next, Gemini prepares the exact narration and storyboard. No voiceover or video starts during this preview.' : 'Review and finalize the creative prompt first.'}</span>
+              <span>{sceneEditsDirty ? 'Save your scene edits before continuing. The exact narration and voice timing stay unchanged.' : retryingSameGeneration ? 'Retrying uses the saved script preview and request key to avoid duplicate generation.' : scriptPreview ? 'The approved script is ready. Continuing starts the selected voiceover and video rendering.' : generationMode === 'manual' ? 'Check the narration duration and scene layout before using any ElevenLabs credits.' : promptFinalized ? 'Next, Gemini prepares the exact narration and storyboard. No voiceover or video starts during this preview.' : 'Review and finalize the creative prompt first.'}</span>
             </div>
 
-            <button className="generate-button" type="submit" disabled={busy || previewBusy || (Boolean(pendingJobId) && !dispatchRetryAvailable) || (!retryingSameGeneration && (scriptPreview ? !voiceId : generationMode === 'manual' ? manualScript.trim().length < 40 : (!promptFinalized || workingPrompt.trim().length < 4)))}>
-              <span>{busy ? 'Queueing your Reel…' : previewBusy ? 'Preparing narration preview…' : dispatchRetryAvailable ? 'Retry queue dispatch' : pendingJobId ? 'Generation in progress' : retryingSameGeneration ? 'Retry same generation' : scriptPreview ? voiceId ? 'Generate Reel from this script' : 'Choose a voice to continue' : generationMode === 'manual' ? 'Check my script & scenes' : promptFinalized ? 'Preview narration & scenes' : 'Finalize your prompt to continue'}</span>
+            <button className="generate-button" type="submit" disabled={busy || previewBusy || sceneEditsSaving || (scriptPreview?.mode === 'manual' && sceneEditsDirty) || (Boolean(pendingJobId) && !dispatchRetryAvailable) || (!retryingSameGeneration && (scriptPreview ? !voiceId : generationMode === 'manual' ? manualScript.trim().length < 40 : (!promptFinalized || workingPrompt.trim().length < 4)))}>
+              <span>{busy ? 'Queueing your Reel…' : previewBusy ? 'Preparing narration preview…' : dispatchRetryAvailable ? 'Retry queue dispatch' : pendingJobId ? 'Generation in progress' : retryingSameGeneration ? 'Retry same generation' : sceneEditsDirty ? 'Save scene edits before generating' : scriptPreview ? voiceId ? 'Generate Reel from this script' : 'Choose a voice to continue' : generationMode === 'manual' ? 'Check my script & scenes' : promptFinalized ? 'Preview narration & scenes' : 'Finalize your prompt to continue'}</span>
               {busy || previewBusy ? <span className="spinner" aria-hidden="true" /> : <span aria-hidden="true">↑</span>}
             </button>
             {retryingSameGeneration && pendingJobId && (
