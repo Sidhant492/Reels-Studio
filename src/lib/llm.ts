@@ -6,6 +6,9 @@ const OPENROUTER_FREE_MODELS = [
   'z-ai/glm-5.3:free',
 ];
 const OPENROUTER_MAX_REQUEST_TIMEOUT_MS = 20_000;
+const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite';
+const GEMINI_FALLBACK_TIMEOUT_MS = 15_000;
+const MAX_GEMINI_FALLBACK_MODELS = 1;
 
 type JsonSchema = Record<string, unknown>;
 
@@ -65,6 +68,29 @@ function configuredOpenRouterModels(): string[] {
     throw new Error('OPENROUTER_FREE_MODELS must contain exactly three distinct model IDs ending in :free.');
   }
   return models;
+}
+
+function configuredGeminiFallbackModels(primaryModel: string): string[] {
+  const defaultModels = primaryModel === 'gemini-3.1-flash-lite'
+    ? [DEFAULT_GEMINI_MODEL]
+    : ['gemini-3.1-flash-lite'];
+  const configured = process.env.GEMINI_FALLBACK_MODELS?.trim();
+  const models = configured
+    ? configured.split(',').map((model) => model.trim()).filter(Boolean)
+    : defaultModels;
+  if (models.length > MAX_GEMINI_FALLBACK_MODELS || new Set(models).size !== models.length
+    || models.some((model) => !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,99}$/.test(model))) {
+    throw new Error('GEMINI_FALLBACK_MODELS must contain at most one Gemini model ID.');
+  }
+  return models.filter((model) => model !== primaryModel);
+}
+
+function shouldTryGeminiFallback(error: unknown, usageRecorded: boolean): boolean {
+  if (usageRecorded) return true;
+  if (!(error instanceof Error)) return false;
+  if (error.name === 'AbortError' || error.name === 'TimeoutError' || error instanceof TypeError) return true;
+  if (error instanceof SyntaxError) return true;
+  return /Gemini request failed \((?:408|429|5\d\d)\):/.test(error.message);
 }
 
 function asObject(value: unknown): Record<string, unknown> | null {
@@ -200,32 +226,44 @@ export async function requestStructuredJson<T>(input: {
 
   const validateResponse = (text: string) => input.validate(JSON.parse(text.trim()) as unknown);
   if (process.env.GEMINI_API_KEY) {
-    let usageRecorded = false;
+    let geminiModels = [input.geminiModel];
     try {
-      const response = await requestGemini({
-        model: input.geminiModel,
-        prompt: input.prompt,
-        schema: input.schema,
-        temperature: input.temperature,
-        maxOutputTokens: input.maxOutputTokens,
-        timeoutMs: input.timeoutMs,
-      });
-      calls.push(response.usage);
-      usageRecorded = true;
-      const value = validateResponse(response.text);
-      return { value, usage: mergeLlmUsage([{ ...emptyLlmUsage(), llmCalls: calls }]) };
+      geminiModels = [...geminiModels, ...configuredGeminiFallbackModels(input.geminiModel)];
     } catch (error) {
-      if (!usageRecorded) {
-        calls.push({
-          provider: 'gemini',
-          model: input.geminiModel,
-          inputTokens: null,
-          outputTokens: null,
-          totalTokens: null,
-          usageComplete: false,
+      failures.push(error instanceof Error ? error.message : 'Gemini fallback configuration is invalid.');
+    }
+
+    for (const [index, model] of geminiModels.entries()) {
+      let usageRecorded = false;
+      try {
+        const response = await requestGemini({
+          model,
+          prompt: input.prompt,
+          schema: input.schema,
+          temperature: input.temperature,
+          maxOutputTokens: input.maxOutputTokens,
+          timeoutMs: index === 0
+            ? input.timeoutMs
+            : Math.min(input.timeoutMs || GEMINI_FALLBACK_TIMEOUT_MS, GEMINI_FALLBACK_TIMEOUT_MS),
         });
+        calls.push(response.usage);
+        usageRecorded = true;
+        const value = validateResponse(response.text);
+        return { value, usage: mergeLlmUsage([{ ...emptyLlmUsage(), llmCalls: calls }]) };
+      } catch (error) {
+        if (!usageRecorded) {
+          calls.push({
+            provider: 'gemini',
+            model,
+            inputTokens: null,
+            outputTokens: null,
+            totalTokens: null,
+            usageComplete: false,
+          });
+        }
+        failures.push(error instanceof Error ? error.message : 'Gemini request failed for ' + model + '.');
+        if (index === 0 && geminiModels.length > 1 && !shouldTryGeminiFallback(error, usageRecorded)) break;
       }
-      failures.push(error instanceof Error ? error.message : 'Gemini request failed.');
     }
   } else {
     failures.push('Gemini API key is not configured.');

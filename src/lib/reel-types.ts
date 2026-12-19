@@ -63,6 +63,7 @@ export type SavedProject = {
   jobId?: string | null;
   mediaAssets?: SavedMediaAsset[];
   review?: SavedRevisionReview | null;
+  instagramCaption?: string | null;
   latestChangeRequest?: string | null;
   instagramPublication?: SavedInstagramPublication | null;
 };

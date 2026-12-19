@@ -111,6 +111,7 @@ export default function ProjectReviewPage() {
   const [reviewError, setReviewError] = useState('');
   const [reviewMessage, setReviewMessage] = useState('');
   const [instagramBusy, setInstagramBusy] = useState(false);
+  const [instagramCaption, setInstagramCaption] = useState('');
   const [instagramError, setInstagramError] = useState('');
   const [revisionTopic, setRevisionTopic] = useState('');
   const [revisionBusy, setRevisionBusy] = useState(false);
@@ -155,6 +156,7 @@ export default function ProjectReviewPage() {
           const pendingRevision = readPendingRevisionRequest(params.id);
           const pendingRenderRetry = readPendingRenderRetry(params.id);
           setProject(loadedProject);
+          setInstagramCaption(loadedProject.instagramPublication?.caption || loadedProject.instagramCaption || loadedProject.title || loadedProject.topic || '');
           if (pendingRenderRetry) {
             pendingRenderRetryRef.current = pendingRenderRetry;
             setRenderRetryRequest(pendingRenderRetry);
@@ -403,12 +405,13 @@ export default function ProjectReviewPage() {
         {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ decision, comment: reviewComment }),
+          body: JSON.stringify({ decision, comment: reviewComment, ...(decision === 'approve' ? { caption: instagramCaption } : {}) }),
         },
       );
       const data = await response.json();
       if (!response.ok) throw new Error(data.message || 'Could not save the review.');
-      setProject({ ...project, status: data.reelStatus, review: data.review, instagramPublication: data.instagramPublication || project.instagramPublication });
+      setProject({ ...project, instagramCaption: decision === 'approve' ? instagramCaption.trim() || project.title : project.instagramCaption, status: data.reelStatus, review: data.review, instagramPublication: data.instagramPublication || project.instagramPublication });
+      if (data.instagramPublication?.caption) setInstagramCaption(data.instagramPublication.caption);
       setReviewComment('');
       const publishStatus = data.instagramStatus as string | null;
       setReviewMessage(decision !== 'approve' ? 'Change request saved.' : publishStatus === 'not_connected' ? 'Approved. Connect Instagram in Settings to publish this Reel.' : publishStatus === 'media_unavailable' ? 'Approved. Add compatible R2 video storage before publishing this Reel to Instagram.' : publishStatus === 'dispatch_failed' ? 'Approved. Instagram could not be queued; retry publishing below.' : data.instagramPublication?.status === 'published' ? 'Approved and published to Instagram.' : 'Approved. Publishing to Instagram has started.');
@@ -427,11 +430,12 @@ export default function ProjectReviewPage() {
       const response = await fetch('/api/instagram/publications', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ reelId: project.id, revisionId: project.revisionId }),
+        body: JSON.stringify({ reelId: project.id, revisionId: project.revisionId, caption: instagramCaption }),
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.message || data.error || 'Could not publish this Reel.');
       setProject({ ...project, instagramPublication: data.publication || project.instagramPublication });
+      if (data.publication?.caption) setInstagramCaption(data.publication.caption);
     } catch (cause) {
       setInstagramError(cause instanceof Error ? cause.message : 'Could not publish this Reel.');
     } finally {
@@ -790,6 +794,16 @@ export default function ProjectReviewPage() {
               )}
               {reviewStatus === 'pending' && canReview && reviewable && (
                 <div className="review-controls">
+                  <label htmlFor="review-instagram-caption">Instagram caption <span>Text shown below the posted Reel · optional</span></label>
+                  <textarea
+                    id="review-instagram-caption"
+                    value={instagramCaption}
+                    onChange={(event) => setInstagramCaption(event.target.value)}
+                    maxLength={2200}
+                    disabled={reviewBusy}
+                    placeholder="Leave blank to use the Reel title. You can add hashtags too."
+                  />
+                  <div className="instagram-caption-meta">{instagramCaption.length}/2,200 characters. This is the Instagram post caption, separate from subtitles inside the video.</div>
                   <label htmlFor="review-comment">Review note <span>Required when requesting changes</span></label>
                   <textarea
                     id="review-comment"
@@ -841,6 +855,22 @@ export default function ProjectReviewPage() {
               {reviewStatus === 'approved' && project.status === 'ready' && (
                 <div className="instagram-publication-panel">
                   <strong>Instagram publishing</strong>
+                  {project.instagramPublication && project.instagramPublication.status !== 'failed' ? (
+                    <div className="instagram-caption-saved"><strong>Instagram caption</strong><p>{project.instagramPublication.caption || project.instagramCaption || project.title}</p></div>
+                  ) : canGenerateRevision ? (
+                    <div className="instagram-caption-field">
+                      <label htmlFor="approved-instagram-caption">Instagram caption <span>Optional · up to 2,200 characters</span></label>
+                      <textarea
+                        id="approved-instagram-caption"
+                        value={instagramCaption}
+                        onChange={(event) => setInstagramCaption(event.target.value)}
+                        maxLength={2200}
+                        disabled={instagramBusy}
+                        placeholder="Leave blank to use the Reel title. You can add hashtags too."
+                      />
+                      <div className="instagram-caption-meta">{instagramCaption.length}/2,200 characters. This is the Instagram post caption, separate from subtitles inside the video.</div>
+                    </div>
+                  ) : null}
                   {project.instagramPublication?.status === 'published' ? <p className="review-success">Published{project.instagramPublication.publishedAt ? ` on ${formattedDate(project.instagramPublication.publishedAt)}` : ''}{project.instagramPublication.permalink ? <> · <a href={project.instagramPublication.permalink} target="_blank" rel="noreferrer">View Reel</a></> : ''}</p>
                     : project.instagramPublication?.status === 'uncertain' ? <p className="auth-error">{project.instagramPublication.errorMessage || 'Instagram may have accepted the post. Check the account before retrying.'}</p>
                     : project.instagramPublication?.status === 'failed' ? <>

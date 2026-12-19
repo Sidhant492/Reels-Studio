@@ -32,11 +32,15 @@ export async function POST(request: Request, context: RouteContext) {
 
   const decision = body.decision;
   const comment = typeof body.comment === 'string' ? body.comment.trim() : '';
+  const caption = typeof body.caption === 'string' ? body.caption.trim() : '';
   if (decision !== 'approve' && decision !== 'request_changes') {
     return NextResponse.json({ error: 'INVALID_REVIEW', message: 'Choose approve or request changes.', requestId }, { status: 400 });
   }
   if (comment.length > 1000 || (decision === 'request_changes' && !comment)) {
     return NextResponse.json({ error: 'INVALID_REVIEW', message: 'Add a comment of up to 1,000 characters when requesting changes.', requestId }, { status: 400 });
+  }
+  if (caption.length > 2200) {
+    return NextResponse.json({ error: 'INVALID_CAPTION', message: 'Keep the Instagram caption under 2,200 characters.', requestId }, { status: 400 });
   }
 
   const { id, revisionId } = await context.params;
@@ -48,6 +52,7 @@ export async function POST(request: Request, context: RouteContext) {
       reviewedBy: access.context.user.id,
       decision,
       comment: comment || null,
+      ...(decision === 'approve' ? { instagramCaption: caption || null } : {}),
     });
     if (result.status === 'not_found') {
       return NextResponse.json({ error: 'REVISION_NOT_FOUND', message: 'Revision not found in this workspace.', requestId }, { status: 404 });
@@ -65,6 +70,7 @@ export async function POST(request: Request, context: RouteContext) {
           reelId: id,
           revisionId,
           requestedBy: access.context.user.id,
+          ...(caption ? { caption } : {}),
         });
         if (queued.kind === 'ok') instagramPublication = queued.publication;
         else instagramStatus = queued.kind;
