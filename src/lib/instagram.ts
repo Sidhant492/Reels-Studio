@@ -355,6 +355,13 @@ export async function createInstagramPublication(input: { workspaceId: string; r
   const collection = db.collection('instagram_publications');
   let publication = await collection.findOne({ workspaceId, revisionId }) as InstagramPublicationDocument | null;
   if (publication && publication.status !== 'failed') return { kind: 'ok' as const, publication: summarizePublication(publication) };
+
+  const revisionCaptionUpdate = await db.collection('reel_revisions').updateOne(
+    { _id: revisionId, workspaceId, reelId, 'review.status': 'approved' },
+    { $set: { instagramCaption: caption } },
+  );
+  if (!revisionCaptionUpdate.matchedCount) return { kind: 'not_approved' as const };
+
   if (publication) {
     const retryInstagramUserId = typeof publication.instagramUserId === 'string' && publication.instagramUserId
       ? publication.instagramUserId
@@ -397,6 +404,12 @@ export async function createInstagramPublication(input: { workspaceId: string; r
     }
   }
   if (!publication) throw new Error('Instagram publication could not be saved.');
+  if (typeof publication.caption === 'string' && publication.caption !== caption) {
+    await db.collection('reel_revisions').updateOne(
+      { _id: revisionId, workspaceId, reelId, 'review.status': 'approved' },
+      { $set: { instagramCaption: publication.caption } },
+    );
+  }
   return { kind: 'ok' as const, publication: summarizePublication(publication) };
 }
 
