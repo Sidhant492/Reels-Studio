@@ -434,7 +434,7 @@ export default function ProjectReviewPage() {
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.message || data.error || 'Could not publish this Reel.');
-      setProject({ ...project, instagramPublication: data.publication || project.instagramPublication });
+      setProject({ ...project, instagramCaption: data.publication?.caption || project.instagramCaption, instagramPublication: data.publication || project.instagramPublication });
       if (data.publication?.caption) setInstagramCaption(data.publication.caption);
     } catch (cause) {
       setInstagramError(cause instanceof Error ? cause.message : 'Could not publish this Reel.');
