@@ -96,7 +96,7 @@ async function requestPlan(model: string, prompt: string): Promise<{ plan: Parti
     },
     temperature: 0.5,
     maxOutputTokens: 4096,
-    // Two plan drafts stay under 210s at worst: 45s Gemini plus three 20s fallbacks each.
+    // Two plan drafts stay under 240s at worst with one 15s Gemini fallback and three 20s OpenRouter attempts.
     timeoutMs: 45_000,
     validate(value) {
       if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('The model did not return a JSON object.');
