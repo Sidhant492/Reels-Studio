@@ -893,6 +893,14 @@ button, a, select { -webkit-tap-highlight-color: transparent; }
 .instagram-publication-panel > strong { font-size: 12px; }
 .instagram-publication-panel p { margin: 8px 0 0; }
 .instagram-publication-panel a { color: var(--blue); text-decoration: underline; }
+.instagram-caption-meta { margin: 5px 0 12px; color: var(--muted); font-size: 9px; line-height: 1.45; }
+.instagram-caption-field { margin-top: 12px; }
+.instagram-caption-field label { display: flex; align-items: center; gap: 8px; margin-bottom: 7px; color: var(--text); font-size: 10px; font-weight: 600; }
+.instagram-caption-field label span { color: var(--muted-strong); font-size: 9px; font-weight: 400; }
+.instagram-caption-field textarea { width: 100%; min-height: 76px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; resize: vertical; color: var(--ink); background: var(--surface); font: inherit; font-size: 11px; }
+.instagram-caption-saved { margin-top: 12px; padding: 10px 12px; border: 1px solid var(--line-soft); border-radius: 9px; background: var(--surface); }
+.instagram-caption-saved strong { color: var(--text); font-size: 10px; }
+.instagram-caption-saved p { color: var(--text-soft); font-size: 11px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
 
 .public-policy-shell { min-height: 100vh; background: var(--subtle); }
 .public-policy-header { display: flex; align-items: center; justify-content: space-between; gap: 20px; padding: 22px max(24px, calc((100vw - 980px) / 2)); border-bottom: 1px solid var(--line-strong); background: var(--surface); color: var(--muted); font-size: 13px; }

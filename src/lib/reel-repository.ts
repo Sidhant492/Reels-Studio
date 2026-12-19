@@ -2046,6 +2046,7 @@ function serializeReel(reel: Record<string, any>, revision: Record<string, any> 
       reviewedAt: isoDate(revision.review.reviewedAt) || null,
       comment: typeof revision.review.comment === 'string' ? revision.review.comment : null,
     } : null,
+    instagramCaption: typeof revision?.instagramCaption === 'string' ? revision.instagramCaption : null,
     jobId: job?._id ? String(job._id) : null,
   };
 }
@@ -2243,6 +2244,7 @@ export async function reviewWorkspaceRevision(input: {
   reviewedBy: string;
   decision: 'approve' | 'request_changes';
   comment: string | null;
+  instagramCaption?: string | null;
 }) {
   if (!ObjectId.isValid(input.reelId) || !ObjectId.isValid(input.revisionId)) return { status: 'not_found' as const };
 
@@ -2265,6 +2267,7 @@ export async function reviewWorkspaceRevision(input: {
         'review.reviewedBy': input.reviewedBy,
         'review.reviewedAt': now,
         'review.comment': input.comment,
+        ...(input.decision === 'approve' ? { instagramCaption: input.instagramCaption?.trim() || null } : {}),
       },
     },
   );
