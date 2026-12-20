@@ -51,8 +51,8 @@ export const EducationalReel = ({ title, scenes, audioSrc, durationSeconds }: Pr
   const progress = ((sceneIndex + sceneProgress) / sceneCount) * 100;
   const labels = visibleLabels(scene);
   const narration = captionParts(scene.narration, labels);
-  const titleSize = title.length > 34 ? 54 : 64;
-  const narrationSize = scene.narration.length > 180 ? 24 : scene.narration.length > 135 ? 27 : 29;
+  const titleSize = title.length > 50 ? 56 : title.length > 34 ? 62 : 76;
+  const narrationSize = scene.narration.length > 180 ? 30 : scene.narration.length > 135 ? 33 : 36;
 
   return (
     <AbsoluteFill
@@ -72,16 +72,16 @@ export const EducationalReel = ({ title, scenes, audioSrc, durationSeconds }: Pr
           <div style={{ width: 34, height: 34, borderRadius: 11, display: 'grid', placeItems: 'center', border: `1px solid ${accent}66`, background: `${accent}18` }}>
             <div style={{ width: 11, height: 11, borderRadius: 4, background: accent, transform: 'rotate(45deg)' }} />
           </div>
-          <span style={{ fontSize: 16, fontWeight: 700, color: '#c4d2e0', letterSpacing: 2.2 }}>EXPLAINER / {String(sceneIndex + 1).padStart(2, '0')}</span>
+          <span style={{ fontSize: 18, fontWeight: 700, color: '#c4d2e0', letterSpacing: 2.2 }}>EXPLAINER / {String(sceneIndex + 1).padStart(2, '0')}</span>
         </div>
-        <span style={{ fontSize: 16, fontWeight: 600, color: '#8fa4b8', letterSpacing: 1.4 }}>{Math.floor(seconds)}s</span>
+        <span style={{ fontSize: 18, fontWeight: 600, color: '#8fa4b8', letterSpacing: 1.4 }}>{Math.floor(seconds)}s</span>
       </div>
 
       <div style={{ position: 'absolute', top: 155, left: 72, right: 72, opacity: enter, transform: `translateY(${(1 - enter) * 22}px)` }}>
         <div style={{ fontSize: titleSize, lineHeight: 1.05, fontWeight: 740, letterSpacing: -2.4, maxWidth: 930 }}>{title}</div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginTop: 26 }}>
           <span style={{ width: 32, height: 2, background: accent }} />
-          <span style={{ fontSize: 17, fontWeight: 700, color: accent, letterSpacing: 2 }}>{scene.heading.toLocaleUpperCase()}</span>
+          <span style={{ fontSize: 19, fontWeight: 700, color: accent, letterSpacing: 2 }}>{scene.heading.toLocaleUpperCase()}</span>
         </div>
       </div>
 
@@ -90,7 +90,7 @@ export const EducationalReel = ({ title, scenes, audioSrc, durationSeconds }: Pr
       </div>
 
       <div style={{ position: 'absolute', top: 1170, left: 80, right: 80, minHeight: 130, display: 'grid', placeItems: 'center', textAlign: 'center', opacity: enter, transform: `translateY(${(1 - enter) * 18}px)` }}>
-        <div style={{ maxWidth: 900, fontSize: 38, lineHeight: 1.2, fontWeight: 700, letterSpacing: -0.8, color: '#e6eef7' }}>{scene.onScreenText}</div>
+        <div style={{ maxWidth: 900, fontSize: 44, lineHeight: 1.2, fontWeight: 700, letterSpacing: -0.8, color: '#e6eef7' }}>{scene.onScreenText}</div>
       </div>
 
       <div style={{ position: 'absolute', left: 64, right: 64, bottom: 145, minHeight: 196, boxSizing: 'border-box', padding: '24px 30px', display: 'flex', alignItems: 'center', gap: 20, borderRadius: 26, border: '1px solid #ffffff20', background: 'linear-gradient(115deg, #122236f2, #0b1725f2)', boxShadow: '0 24px 60px #0008', opacity: enter, transform: `translateY(${(1 - enter) * 18}px)` }}>
@@ -105,7 +105,7 @@ export const EducationalReel = ({ title, scenes, audioSrc, durationSeconds }: Pr
       <div style={{ position: 'absolute', bottom: 91, left: 72, right: 72, height: 5, borderRadius: 5, background: '#ffffff1a' }}>
         <div style={{ width: `${Math.min(100, Math.max(0, progress))}%`, height: '100%', borderRadius: 5, background: `linear-gradient(90deg, ${accent}99, ${accent})`, boxShadow: `0 0 14px ${accent}66` }} />
       </div>
-      <div style={{ position: 'absolute', bottom: 49, left: 72, right: 72, display: 'flex', justifyContent: 'space-between', color: '#7f94a8', fontSize: 13, fontWeight: 650, letterSpacing: 1.5 }}>
+      <div style={{ position: 'absolute', bottom: 49, left: 72, right: 72, display: 'flex', justifyContent: 'space-between', color: '#7f94a8', fontSize: 15, fontWeight: 650, letterSpacing: 1.5 }}>
         <span>SCENE {String(sceneIndex + 1).padStart(2, '0')} / {String(sceneCount).padStart(2, '0')}</span>
         <span>{Math.ceil(durationSeconds)} SEC EXPLAINER</span>
       </div>
