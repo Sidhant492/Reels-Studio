@@ -11,6 +11,45 @@ const typeAccents: Record<VisualType, string> = {
   concept: '#bd9bff',
 };
 
+type BackgroundTheme = { base: string; glow: string; secondary: string; dots: string; gradient: string };
+
+const backgroundThemes: Record<string, BackgroundTheme> = {
+  science: { base: '#071720', glow: '#12bfd0', secondary: '#176f68', dots: '#a6f3f1', gradient: 'linear-gradient(155deg, #071720 0%, #0b2029 54%, #08131e 100%)' },
+  space: { base: '#0b0920', glow: '#8b6cff', secondary: '#d74fba', dots: '#d9c9ff', gradient: 'linear-gradient(155deg, #0b0920 0%, #17112f 54%, #090d1d 100%)' },
+  nature: { base: '#081912', glow: '#53c989', secondary: '#c0a84e', dots: '#c5f0c8', gradient: 'linear-gradient(155deg, #081912 0%, #10251d 54%, #0a1515 100%)' },
+  history: { base: '#1b100d', glow: '#e3a14f', secondary: '#a84f39', dots: '#f2d4a6', gradient: 'linear-gradient(155deg, #1b100d 0%, #2a1914 54%, #171018 100%)' },
+  health: { base: '#1b0d18', glow: '#ee718d', secondary: '#9b5dc4', dots: '#f5c8d5', gradient: 'linear-gradient(155deg, #1b0d18 0%, #281426 54%, #111124 100%)' },
+  technology: { base: '#071421', glow: '#4eafff', secondary: '#5966e8', dots: '#c2e7ff', gradient: 'linear-gradient(155deg, #071421 0%, #101f36 54%, #080f20 100%)' },
+  mathematics: { base: '#120d20', glow: '#b38aff', secondary: '#e0b45b', dots: '#e3d5ff', gradient: 'linear-gradient(155deg, #120d20 0%, #20172e 54%, #11111f 100%)' },
+  business: { base: '#1a1010', glow: '#f0a347', secondary: '#d15c5c', dots: '#f6d6aa', gradient: 'linear-gradient(155deg, #1a1010 0%, #2a1b1b 54%, #12111b 100%)' },
+  general: { base: '#07111f', glow: '#55a9dc', secondary: '#7659c8', dots: '#b9d7eb', gradient: 'linear-gradient(155deg, #07111f 0%, #111b2b 54%, #080f1c 100%)' },
+};
+
+const themeKeywords: Array<[keyof typeof backgroundThemes, string[]]> = [
+  ['space', ['space', 'planet', 'solar system', 'moon', 'mars', 'universe', 'galaxy', 'astronomy', 'black hole', 'orbit', 'star']],
+  ['nature', ['forest', 'tree', 'river', 'ocean', 'climate', 'environment', 'ecosystem', 'wildlife', 'pollution', 'nature', 'plant', 'solar panel', 'renewable energy']],
+  ['history', ['history', 'ancient', 'civilization', 'harappa', 'indus valley', 'empire', 'archaeology', 'kingdom', 'historical', 'culture', 'freedom movement']],
+  ['health', ['health', 'human body', 'heart', 'brain', 'medicine', 'disease', 'exercise', 'sleep', 'eye', 'nutrition', 'tears', 'digestion']],
+  ['technology', ['technology', 'computer', 'internet', 'artificial intelligence', 'machine', 'engineering', 'battery', 'circuit', 'robot', 'electricity', 'software', 'mobile']],
+  ['mathematics', ['math', 'mathematics', 'equation', 'number', 'geometry', 'algebra', 'statistics', 'probability', 'calculus', 'formula']],
+  ['business', ['business', 'market', 'trade', 'economy', 'money', 'finance', 'gst', 'tax', 'banking', 'investment']],
+  ['science', ['science', 'chemistry', 'chemical', 'atom', 'molecule', 'cell', 'physics', 'force', 'energy', 'experiment', 'reaction', 'electric charge']],
+  ['health', ['food', 'cooking', 'recipe', 'onion', 'protein', 'vitamin']],
+];
+
+function backgroundFor(title: string, scenes: TimedScene[]): BackgroundTheme {
+  const content = ` ${[title, ...scenes.flatMap((scene) => [scene.heading, scene.onScreenText, scene.narration, ...scene.visualLabels])]
+    .join(' ').toLocaleLowerCase().replace(/[^a-z0-9]+/g, ' ')} `;
+  for (const [theme, keywords] of themeKeywords) {
+    if (keywords.some((keyword) => content.includes(` ${keyword} `))) return backgroundThemes[theme];
+  }
+  let hash = 0;
+  for (const character of title.toLocaleLowerCase()) hash = (hash * 31 + character.charCodeAt(0)) | 0;
+  const fallbackThemes = ['general', 'technology', 'nature', 'mathematics', 'history'] as const;
+  const fallbackIndex = ((hash % fallbackThemes.length) + fallbackThemes.length) % fallbackThemes.length;
+  return backgroundThemes[fallbackThemes[fallbackIndex]];
+}
+
 function captionParts(narration: string, labels: string[]) {
   const target = [...labels]
     .filter((label) => label.trim().length >= 3 && narration.toLocaleLowerCase().includes(label.toLocaleLowerCase()))
@@ -47,6 +86,7 @@ export const EducationalReel = ({ title, scenes, audioSrc, durationSeconds }: Pr
     extrapolateRight: 'clamp',
   });
   const accent = typeAccents[scene.visualType] || typeAccents.concept;
+  const backgroundTheme = backgroundFor(title, scenes);
   const enter = spring({ frame: localFrame - 5, fps, config: { damping: 19, stiffness: 90 } });
   const progress = ((sceneIndex + sceneProgress) / sceneCount) * 100;
   const labels = visibleLabels(scene);
@@ -59,13 +99,13 @@ export const EducationalReel = ({ title, scenes, audioSrc, durationSeconds }: Pr
       style={{
         overflow: 'hidden',
         color: '#f2f6fb',
-        backgroundColor: '#07111f',
-        backgroundImage: `radial-gradient(ellipse at 80% 18%, ${accent}21 0%, transparent 34%), radial-gradient(ellipse at 8% 76%, #17364b66 0%, transparent 36%), linear-gradient(160deg, #07111f 0%, #091522 58%, #07101c 100%)`,
+        backgroundColor: backgroundTheme.base,
+        backgroundImage: `radial-gradient(ellipse at 82% 16%, ${backgroundTheme.glow}38 0%, transparent 37%), radial-gradient(ellipse at 9% 76%, ${backgroundTheme.secondary}48 0%, transparent 39%), ${backgroundTheme.gradient}`,
         fontFamily: "Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif",
       }}
     >
       {audioSrc ? <Audio src={staticFile(audioSrc)} /> : null}
-      <div style={{ position: 'absolute', inset: 0, opacity: 0.12, backgroundImage: 'radial-gradient(#88a6c0 0.8px, transparent 0.8px)', backgroundSize: '32px 32px', maskImage: 'linear-gradient(to bottom, black, transparent 76%)' }} />
+      <div style={{ position: 'absolute', inset: 0, opacity: 0.12, backgroundImage: `radial-gradient(${backgroundTheme.dots} 0.8px, transparent 0.8px)`, backgroundSize: '32px 32px', maskImage: 'linear-gradient(to bottom, black, transparent 76%)' }} />
 
       <div style={{ position: 'absolute', top: 70, left: 72, right: 72, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 13 }}>
