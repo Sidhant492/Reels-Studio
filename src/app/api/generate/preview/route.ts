@@ -212,7 +212,7 @@ export async function POST(request: Request) {
 
   let plan: Awaited<ReturnType<typeof createReelPlan>>;
   try {
-    const wordsPerMinute = Number(process.env.ELEVENLABS_ESTIMATED_WORDS_PER_MINUTE || 141);
+    const wordsPerMinute = getEstimatedWordsPerMinute();
     plan = await createReelPlan(generationPrompt, audience, tone, wordsPerMinute);
   } catch (error) {
     try {

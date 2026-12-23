@@ -233,7 +233,7 @@ export default function Home() {
         if (typeof voicesData.estimatedWordsPerMinute === 'number'
           && Number.isFinite(voicesData.estimatedWordsPerMinute)
           && voicesData.estimatedWordsPerMinute >= 80
-          && voicesData.estimatedWordsPerMinute <= 220) {
+          && voicesData.estimatedWordsPerMinute <= 264) {
           setEstimatedWordsPerMinute(voicesData.estimatedWordsPerMinute);
         }
         const preferences = await loadAccountPreferences(allVoices.map((voice) => voice.voice_id));

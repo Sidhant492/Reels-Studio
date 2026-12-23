@@ -1,4 +1,6 @@
 import type { ReelPlan, VisualType } from './types';
+import { getEstimatedWordsPerMinute } from './voice-settings';
+export { getEstimatedWordsPerMinute };
 
 const VISUAL_TYPES: VisualType[] = ['process', 'cycle', 'compare', 'concept'];
 const MIN_ACCEPTED_SECONDS = 30;
@@ -9,11 +11,6 @@ const STOP_WORDS = new Set([
   'then', 'there', 'these', 'this', 'those', 'to', 'was', 'were', 'what', 'when', 'where', 'which',
   'who', 'will', 'with', 'you', 'your',
 ]);
-
-export function getEstimatedWordsPerMinute(value = process.env.ELEVENLABS_ESTIMATED_WORDS_PER_MINUTE) {
-  const configured = Number(value || 141);
-  return Number.isFinite(configured) && configured >= 80 && configured <= 220 ? configured : 141;
-}
 
 function countWords(text: string) {
   return text.trim().split(/\s+/).filter(Boolean).length;
@@ -46,9 +43,9 @@ export function createManualReelPlan(input: {
 
   const wordsPerMinute = input.wordsPerMinute === undefined
     ? getEstimatedWordsPerMinute()
-    : Number.isFinite(input.wordsPerMinute) && input.wordsPerMinute >= 80 && input.wordsPerMinute <= 220
+    : Number.isFinite(input.wordsPerMinute) && input.wordsPerMinute >= 80 && input.wordsPerMinute <= 264
       ? input.wordsPerMinute
-      : 141;
+      : getEstimatedWordsPerMinute();
   const scriptWordCount = countWords(script);
   const preciseDurationSeconds = (scriptWordCount / wordsPerMinute) * 60;
   const estimatedDurationSeconds = Math.round(preciseDurationSeconds * 10) / 10;

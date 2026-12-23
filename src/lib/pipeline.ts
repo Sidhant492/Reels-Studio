@@ -4,6 +4,7 @@ import path from 'node:path';
 import { bundle } from '@remotion/bundler';
 import { createReelPlan } from './gemini';
 import { synthesizeSpeech } from './elevenlabs';
+import { getEstimatedWordsPerMinute } from './voice-settings';
 import { ensurePrivateMediaStorage, getGenerationArtifactDirectory } from './media-storage';
 import {
   deleteGenerationArtifacts,
@@ -409,7 +410,7 @@ export async function generateReel(input: ReelGenerationInput, stepRunner?: Dura
       };
     }
 
-    const configuredWordsPerMinute = Number(process.env.ELEVENLABS_ESTIMATED_WORDS_PER_MINUTE || 141);
+    const configuredWordsPerMinute = getEstimatedWordsPerMinute();
 
     const plan = await runStep('generation-planning', async () => {
       await beginStep('planning');
