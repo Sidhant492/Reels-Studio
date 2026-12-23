@@ -1,4 +1,5 @@
 import type { Alignment } from './types';
+import { getElevenLabsSpeechSpeed } from './voice-settings';
 
 export type Voice = {
   voice_id: string;
@@ -38,7 +39,7 @@ export async function synthesizeSpeech(text: string, voiceId: string): Promise<{
   const response = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}/with-timestamps?output_format=mp3_44100_128`, {
     method: 'POST',
     headers: { 'xi-api-key': apiKey, 'content-type': 'application/json' },
-    body: JSON.stringify({ text, model_id: model }),
+    body: JSON.stringify({ text, model_id: model, voice_settings: { speed: getElevenLabsSpeechSpeed() } }),
     signal: AbortSignal.timeout(120_000),
   });
 

@@ -206,7 +206,7 @@ export async function createReelPlan(
   const model = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
   const wordsPerMinute = Number.isFinite(configuredWordsPerMinute)
     && configuredWordsPerMinute >= 80
-    && configuredWordsPerMinute <= 220
+    && configuredWordsPerMinute <= 264
     ? configuredWordsPerMinute
     : DEFAULT_WORDS_PER_MINUTE;
   const minWords = Math.ceil((wordsPerMinute * MIN_ESTIMATED_SECONDS) / 60);
